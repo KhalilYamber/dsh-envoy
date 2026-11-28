@@ -6,7 +6,7 @@ Hana 与 DeepSeek Harness（DSH）之间的交接层：Hana 把任务书外包�
 > 旧版 v1 插件（dsh-bridge 2.3.0）仍可继续在 Hana 中运行；v2 版是面向 Hana 1.0 的正身。
 > v2 首版聚焦**外接模式**（直连您自跑的 DSH），内置 bundled 模式规划中。
 
-## 版本适配记录（3.1.0 / 3.1.1，2026-11-28）
+## 版本适配记录（3.1.0 到 3.2.0，2026-11-28）
 
 适配目标环境：DSH 桌面端 **0.2.2-rc.5**、Hana **1.5.118-beta**。实测结论与改动：
 
@@ -94,25 +94,40 @@ Hana ── 工具调用 ──▶ App 主进程（薄代理：参数校验 / �
 
 ## 开发与校验
 
-本目录是源码工程（纯 `.js` / `.mjs`，零 npm 依赖，随包附带本地 SDK）：
+本目录是源码工程（纯 `.js` / `.mjs`，零 npm 依赖，随包附带本地 SDK `sdk/`）。
 
-```sh
-# 静态校验（在 Hana 工具链目录执行）
-node skills2set/hana-app-creator/scripts/validate_app.mjs --dir <本目录> --json
+打包（产出发版用的 zip 与 entry.json）：
 
-# 隔离启动校验（临时 AppHost 中执行 backend）
-node skills2set/hana-app-creator/scripts/validate_app.mjs --dir <本目录> --smoke --json
-
-# 打包安装包
-node skills2set/hana-app-creator/scripts/pack_app.mjs --dir <本目录> --publisher "Khalil" --out <输出目录>
+```powershell
+pwsh tools/pack.ps1                 # 默认输出到同级 dsh-envoy-dist/
+pwsh tools/pack.ps1 -OutDir dist    # 或指定目录（CI 用这个）
 ```
 
-runtime 可独立冒烟：在任意目录放 `runtime-boot.json`（`{"secret":"x","port":31380,"config":{...}}`），
-`node runtime/server.mjs --boot <path>` 启动后 `/ping`、`/state?lite=1`（带 `x-dsh-envoy-secret` 头）即可自检。
+打包会自动排除 `.git`、`.github`、`node_modules`、`dist`、`_backup_*`，并把 sha256 写进 entry.json。
+少了这层排除，项目一旦有了 `.git`，安装包会把四百多个 git 对象一起装进去。
+
+runtime 可独立冒烟：在任意目录放一个 `runtime-boot.json`（`{"secret":"x","port":41000,"config":{...}}`），
+`node runtime/server.mjs --boot <path>` 启动后，带 `x-dsh-envoy-secret` 头请求 `/ping`、`/state?lite=1` 即可自检。
+端口由 boot 文件决定（App 每次启动在 40000–60000 区间随机取）。
+
+## 发版流程
+
+1. 改 `manifest.json` 的 `version`（例如 `3.2.1`），提交并推送。
+2. 打 tag 并推送：
+
+   ```bash
+   git tag v3.2.1
+   git push origin v3.2.1
+   ```
+
+3. GitHub Actions 的 `release` 流水线接手：校验 tag 与 manifest 版本一致 → 跑 `tools/pack.ps1` 打包 → 上传 zip 与 entry.json → 下载回来验 zip 可解压、包内版本/id、以及 entry.json 记录的 sha256。任一环节失败会自行删除该 release，不留空壳。
+4. 也可以手动触发：Actions → release → Run workflow，填不带 `v` 的版本号。
+
+> 本地手打的 zip 与 release 上的 zip 内容一致，但 sha256 不同（zip 内含文件时间戳，每次打包哈希都会变）。校验时以 entry.json 里记录的那个值为准。
 
 ## 已知限制（v2 首版）
 
 - 仅外接模式；无内置 bundled 模式。
 - 同步模式（`wait=true`）无审批通知（同 v1 已知边界）：任务若中途挂起审批，只能等超时自动拒绝或在 DSH Web UI 处理。
 - 宿主重启后，运行时状态（进行中任务的内存态）不保留：任务记录（tasks.jsonl）仍可查，进行中任务标记为「上次中断」。
-- 真实环境下的 runtime 启动、任务通道送达、审批通知链路已按 SDK 契约实现，但需在真机（Hana 1.0.0-beta）完成端到端验收。
+- 真实环境验收已完成（Hana 1.5.118-beta + DSH 0.2.2-rc.5）：派单、后台任务回送、状态查询、端口自动发现均实测通过。审批链路的代码路径已实现，但尚未在真实越界操作下触发过，属未验。

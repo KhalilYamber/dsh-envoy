@@ -1,43 +1,42 @@
 ---
 name: dsh-bridge
-description: DSH Bridge 插件（Hana 与 DeepSeek Harness 的交接层）使用指南。触发场景：用户想把 coding 类任务交给本机 DSH 执行时说「派给 DSH」「让 DSH 做」「用 DSH 帮我改」「交给 DSH 处理」「DSH 上」等，或上下文明显是「把工作派给 DeepSeek Harness」。插件提供 dsh_run / dsh_status / dsh_approve / dsh_cancel / dsh_diagnose 五个工具，双模式（内置 bundled 官方 SDK runtime / 外接 Web）自动切换。遇到 DSH 任务失败、审批应答、连接模式问题优先读本技能再动手。
+description: DSH Envoy 应用（Hana 与 DeepSeek Harness 的交接层，v2 App）使用指南。触发场景：用户想把 coding 类任务交给本机 DSH 执行时说「派给 DSH」「让 DSH 做」「用 DSH 帮我改」「交给 DSH 处理」「DSH 上」等，或上下文明显是「把工作派给 DeepSeek Harness」。应用提供 dsh_run / dsh_status / dsh_approve / dsh_cancel / dsh_diagnose 五个工具（外接模式：直连您自跑的 DSH，Web 版与桌面版自动探测）。遇到 DSH 任务失败、审批应答、连接问题优先读本技能再动手。
 ---
 
-# DSH Envoy 使用指南（dsh-bridge）
+# DSH Envoy 使用指南（v2 App）
 
 Hana 与 DeepSeek Harness（DSH）之间的交接层：Hana 把任务书外包给 DSH，拿回结构化结果。功能说明见 README，本技能只讲操作与排障。
 
-## 双模式速记
+## 连接模式速记
 
-- **external（外接）**：直连用户自跑的 DSH（默认 127.0.0.1:3080）。越界操作先被沙箱**硬拒**（fail closed，报错附 `escalation available`）；只有 agent 主动带 `sandbox_permissions: danger-full-access` 原样重试，才会**挂起等审批**，可经 dsh_approve 应答或用户在 DSH 界面处理；无人应答 `approvalTimeoutMs`（默认 180s）自动拒绝。**越界本身不弹审批**。
-- **bundled（内置）**：官方 SDK runtime（官方 npm 安装于插件数据目录 bundled/），无界面无审批——越界**立即被拒**（fail closed），agent 在报告里说明。想放行越界只能带授权重派（`permission=danger-full-access`）。
-- **auto（默认）**：探测到外部服务走外接，否则内置。切换无需重启，对新任务生效。
-- **双腿能力不对称（官方协议边界）**：agentPreset、sessionId 续跑、审批仅外接可用；内置无预设通道、每任务独立进程（进程亡即弃会话）。
+- **external（外接）**：直连用户自跑的 DSH（连接前先做端口自动发现：桌面端 0.2.x 起改用动态端口，固定候选 3080 / 19387 仅作兜底，自动探测、谁活着连谁）。越界操作先被沙箱**硬拒**（fail closed，报错附 `escalation available`）；只有 agent 主动带 `sandbox_permissions: danger-full-access` 原样重试，才会**挂起等审批**，可经 dsh_approve 应答或用户在 DSH 界面处理；无人应答 `approvalTimeoutMs`（默认 180s）自动拒绝。**越界本身不弹审批**。
+- **auto（默认）**：探测到外部服务走外接；探测不到时会在派单时给出「DSH 服务未运行」的启动指引（v2 首版仅外接模式，无内置模式）。
+- 凭据自动获取：Web 版读启动日志换 cookie（约 30 天、跨重启有效）；桌面版读 DSH 家目录签名密钥本地铸 cookie。零配置。
 
 ## 工具速查
 
-- `dsh_run(task, cwd?, timeout?, wait?, sessionId?, sessionPolicy?, agentPreset?, permission?)`：派活。默认异步（完成后宿主唤醒），`wait=true` 同步等结果。`sessionId`/`sessionPolicy`/`agentPreset` 仅外接（resume/路由/预设）；`permission` 仅内置。外接派单请传 `cwd`＝**本任务所属的工程目录**（会话延续的钥匙，缺了会另开会话）。
-- `dsh_status(sessionId?)`：查进度与任务记录（文本展示 20 条、details 全量 50 条）、挂起审批、会话路由表。
-- `dsh_approve(approvalId, outcome?)`：应答审批（`allowed-once` 默认 / `rejected`）；内置模式调用返回说明性提示。
-- `dsh_cancel(sessionId?)`：止损。外接传 sessionId、内置传 opId（省略取消唯一运行中任务）；幂等。
-- `dsh_diagnose()`：连不上 DSH 时先体检——① Node（运行级验证+候选列表）② bundled 依赖（官方 SDK runtime 就位+装载验证抓假就绪）③ 连接 ④ 上次退出记录，每项带修复指引。
+- `dsh_run(task, cwd?, project?, timeout?, wait?, sessionId?, sessionPolicy?, agentPreset?)`：派活。默认异步（完成后宿主经后台消息送回结果，并注册为后台任务），`wait=true` 同步等结果。`sessionId`/`sessionPolicy`/`agentPreset` 用于 resume/路由/预设。外接派单请传 `cwd`＝**本任务所属的工程目录**（会话延续的钥匙，缺了会另开会话）。
+- `dsh_status(sessionId?)`：查进度与任务记录（文本展示 20 条、details 全量 50 条）、挂起审批、会话路由表、DSH 侧对账。
+- `dsh_approve(approvalId, outcome?)`：应答审批（`allowed-once` 默认 / `rejected`）。
+- `dsh_cancel(sessionId?)`：止损。传 sessionId（省略取消唯一运行中任务）；幂等。
+- `dsh_diagnose()`：连不上 DSH 时先体检——① 配置路径（日志目录/token 文件/DSH 家目录/.credentials.yaml 存在性）② 连接（候选端口健康与凭据）③ 运行记录（任务记录/路由/运行中/最近错误），每项带修复指引。
 
 ## 首次配置
 
-external 零配置。bundled 需一次官方安装：把插件 bundled/ 目录（cordis.yml + package.json）同步到插件数据目录后执行官方命令 `npm install --prefix <插件数据目录>/bundled`，再在设置界面填 `apiKey`；`nodePath` 留空自动探测（Node 24+，找不到时 dsh_diagnose 给候选列表）。
+external 零配置。若设置界面需要调整：确认「DSH 启动日志路径」指向 dsh web 的输出日志（默认 D:/DeepSeek-Harness/dsh-web.out.log）；桌面版用户确认「DSH 家目录」（默认 ~/.dsh）下的 .credentials.yaml 可读。
 
 ## 派单工作流
 
-### 0. 派单后盯梢（无条件必做，不依赖任何提示）
+### 0. 派单后盯梢（兜底对账）
 
-external 异步派单后**必须**盯梢循环：`exec_command` 等待 15~20 秒 → 调 `dsh_status` → 发现挂起审批转第 3 步内联问询；未发现审批且任务未结束，再盯 1~2 轮（共最多 5 轮）。到上限如实告知用户「任务仍在跑」，不要无限等。bundled 无审批，等终态即可，可用 `dsh_status` 对账。
+异步派单后宿主会在任务完成时经后台消息送回结果；**若长时间没有消息**（宿主重启、投递异常等情况），用 `dsh_status` 对账：发现挂起审批转第 3 步内联问询；发现任务已终态则直接转述结果。不要无限空等。
 
-### 0.5 会话延续（项目级路由，仅外接，派单前想一下）
+### 0.5 会话延续（项目级路由，派单前想一下）
 
 - **派单必带 `cwd`**：传**本任务所属的工程目录**。它是会话延续的钥匙；缺了则路由整条不生效，每次另开新会话，返回文本会如实提示「本次未参与会话延续」。
 - 默认 `sessionPolicy=auto`：按 cwd 查路由表，同工程有活跃会话自动复用（省 token）；未命中则新建并登记。`new`：强制新建，自动从旧会话提取交接摘要拼进任务书开头（「这是延续会话…请继续」）。显式传 sessionId 优先（不查表不写表）。
 - 何时用 new：DSH 侧上下文太满、旧会话状态混乱、想干净重来（问用户或用户主动说）。
-- `dsh_cancel` 后对应路由自动摘除；`dsh_status` 展示「会话路由表」供判断。bundled 无会话概念，sessionPolicy 不生效。
+- `dsh_cancel` 后对应路由自动摘除；`dsh_status` 展示「会话路由表」供判断。
 
 ### 1. 任务分级与确认对齐（必做；机制细节不明说给用户）
 
@@ -54,29 +53,28 @@ external 异步派单后**必须**盯梢循环：`exec_command` 等待 15~20 秒
 复述完成后停止，等待确认；未收到确认前不要执行任何操作。
 ```
 
-- **外接（两阶段确认）**：DSH 复述后回合结束 → Agent 核对（目标/边界/交付物；拿不准转问用户）→ 正确发「理解正确，开始执行」；有偏差指出偏差，DSH 重新复述后再确认。
-- **bundled（单发无交互）**：任务书改为「先复述理解（写在报告开头），然后执行」，Agent 在终态核对理解与产出一致性，有偏差向用户说明并重派。
+- **两阶段确认**：DSH 复述后回合结束 → Agent 核对（目标/边界/交付物；拿不准转问用户）→ 正确发「理解正确，开始执行」；有偏差指出偏差，DSH 重新复述后再确认。
 
 ### 2. 预授权问询
 
-任务可能触碰工作区外/敏感路径时（读系统敏感文件、写工作区外、装全局依赖、危险命令等），先问用户一句；得到允许后把授权写进任务书，必要时同步传 `permission=danger-full-access`。没把握该不该问的，就问。
+任务可能触碰工作区外/敏感路径时（读系统敏感文件、写工作区外、装全局依赖、危险命令等），先问用户一句；得到允许后把授权写进任务书。没把握该不该问的，就问。
 
-### 3. 发现审批（外接）：内联问询 + 审批卡片
+### 3. 发现审批：内联问询 + 审批卡片
 
 调 `show_card` 呈现审批卡片（模板见下），卡片外正文问用户「DSH 申请越界执行（见卡片），允许一次吗？」；用户答复后调 `dsh_approve`（拒绝传 `outcome=rejected`）。`args`（命令原文）是决策依据，reason 只是 agent 自述。审批消解后无需更新卡片，正文补一句结果即可。
 
 ### 4. 任务终态：转述 + 重派
 
 - 先调 `show_card` 呈现任务卡片（按终态选状态徽章色），卡片外正文附一句简洁转述（结论 + DSH 报告要点）；DSH 的完整验证报告放正文，不塞进卡片。按 checkpoints 逐项实测验收后再向用户汇报。
-- 内置模式 agent 报告被拒：「DSH 申请执行 XX 被沙箱拒绝。若您允许，Agent 带授权重派（permission=danger-full-access）」。外接模式换「审批超时被自动拒绝」。
+- 越界被拒：「DSH 申请执行 XX 被沙箱拒绝。若您允许，可以审批放行重派——请在 DSH 侧确认授权」（外接模式的提权路径是审批应答，不是 permission 参数）。
 
-### 5. danger-full-access 安全约束（必守）
+### 5. 安全约束（必守）
 
-重派带 `permission=danger-full-access` 前必须经内联问询获得用户**明确同意**；同意后在任务书首行注明「用户已授权 danger-full-access」再调 dsh_run。不得自行决定升级。用户没明确同意就维持默认 workspace-write，如实说明被拒原因与可选方案。
+涉及提权/越界的重派与放行，必须经内联问询获得用户**明确同意**；不得自行决定放行。用户没明确同意就维持默认策略，如实说明被拒原因与可选方案。
 
 ### 6. 兜底：对账先行
 
-deferred 后台结果可能不来（宿主重启等）。用户再次开口问任务时，先 `dsh_status` 对账再答话，不要说「还在跑」这类没核实的判断。
+后台结果可能不来（宿主重启等）。用户再次开口问任务时，先 `dsh_status` 对账再答话，不要说「还在跑」这类没核实的判断。
 
 ## 卡片模板库（show_card，Hana 原生卡片）
 
@@ -130,7 +128,7 @@ deferred 后台结果可能不来（宿主重启等）。用户再次开口问�
 </script>
 ```
 
-数据缺失处理：usage 为 null 时「输入/输出/缓存」格省略（指标区只留耗时）；缓存命中率 = cacheReadTokens ÷ (inputTokens + cacheReadTokens) 四舍五入百分比（该指标反映 DeepSeek 前缀缓存，几乎所有任务都接近 100%，参考意义有限，会话延续收益看缓存增量）；缓存增量**直接取 dsh_status details.ledger[].cacheDelta 字段**（插件已按同 sessionId 上一终态算好），正数带 + 号，cacheDelta 为 null（首单/窗口外无对比基准）时显示「—」，**禁止自行估算或按本次值显示**；两者同格互斥显示，标签随切换变（缓存命中率 ⇄ 缓存增量），点「切换」轮换；status=error 时结论下方加「错误：{error 摘要}」；错误摘要也一并折叠进明细区（默认区保持四项）。
+数据缺失处理：usage 为 null 时「输入/输出/缓存」格省略（指标区只留耗时）；缓存命中率 = cacheReadTokens ÷ (inputTokens + cacheReadTokens) 四舍五入百分比（该指标反映 DeepSeek 前缀缓存，几乎所有任务都接近 100%，参考意义有限，会话延续收益看缓存增量）；缓存增量**直接取 dsh_status details.ledger[].cacheDelta 字段**（应用已按同 sessionId 上一终态算好），正数带 + 号，cacheDelta 为 null（首单/窗口外无对比基准）时显示「—」，**禁止自行估算或按本次值显示**；两者同格互斥显示，标签随切换变（缓存命中率 ⇄ 缓存增量），点「切换」轮换；status=error 时结论下方加「错误：{error 摘要}」；错误摘要也一并折叠进明细区（默认区保持四项）。
 
 ### 审批卡片（发现挂起审批时调用）
 
@@ -166,25 +164,25 @@ deferred 后台结果可能不来（宿主重启等）。用户再次开口问�
 验收：<可检查的验收标准，编号列出>
 ```
 
-**复述指令（按第 1 步分级）**：强制/默认级别在任务书最前插入复述指令（见第 1 步）；极简任务不加。bundled 模式每次任务都是全新进程（无上文），任务书更要自包含，且复述指令改为「先复述理解（写在报告开头），然后执行」；外接模式可传 sessionId 续跑保留上文。
+**复述指令（按第 1 步分级）**：强制/默认级别在任务书最前插入复述指令（见第 1 步）；极简任务不加。任务书要自包含；外接模式可传 sessionId 续跑保留上文。
 
 ## 排错表
 
 | 现象 | 处理 |
 |---|---|
-| 连不上 DSH，报错含糊 | 调 `dsh_diagnose` 体检：按 ①Node ②依赖 ③连接 ④上次退出 定位坏在哪一环，每项带修复指引 |
-| dsh_run 报「DSH 服务未运行」 | 外接模式确认用户 DSH 在跑（127.0.0.1:3080），或改 bundled 模式 |
-| dsh_run 报「内置（bundled）就绪失败」 | 读报错：apiKey 未配填 apiKey；bundled 依赖未装跑官方安装命令（见「首次配置」）；node 不存在填 nodePath（候选见 dsh_diagnose ①） |
-| dsh_diagnose ② 报「依赖不完整（假就绪）」 | bundled node_modules 缺失/损坏：重新执行官方安装命令 `npm install --prefix <插件数据目录>/bundled` |
-| 内置任务「完成」但报告说被拒 | 越界 fail closed。问用户是否带授权重派（permission=danger-full-access） |
+| 连不上 DSH，报错含糊 | 调 `dsh_diagnose` 体检：按 ①配置路径 ②连接 ③运行记录 定位坏在哪一环，每项带修复指引 |
+| dsh_run 报「DSH 服务未运行」 | 确认用户 DSH 在跑（Web 版浏览器开 http://127.0.0.1:3080；桌面版启动应用即可，0.2.x 起端口是动态的，本 App 会自动发现）；仍不行就调 `dsh_diagnose` 看 ①.5 端口发现是否命中 |
+| dsh_diagnose ② 报「服务在跑但凭据不可用」 | Web 版：确认「DSH 启动日志路径」指向 dsh web 输出日志，或手工粘 token；桌面版：确认 DSH 家目录下 .credentials.yaml 可读 |
 | 外接任务一直 running | dsh_status 看是否有挂起审批；用户可在 DSH 界面处理，或调 dsh_approve；超时自动拒绝（180s） |
 | 外接越界被拒但任务照常 completed | 沙箱硬拒在前、审批在后；agent 未主动申请提权时不会挂审批，属正常，不是故障 |
 | 同工程派单没接上旧会话 | 先看返回文本有没有「本次未参与会话延续」——多半是派单没带 `cwd`＝本任务所属的工程目录；路由表现状用 dsh_status 查 |
 | 任务失败 status=error | 读 conclusion 中的错误信息；stopReason=timeout 说明超时，可调大 timeout 重派 |
-| 改了配置不生效 | 重启 Hana（宿主缓存配置快照） |
+| 改了配置不生效 | 配置对新任务生效；连接类设置（端口/日志路径）改动后如仍未生效，重载应用（扩展管理 → 重载） |
 | 标签对不上 | 标签【MMdd-NN】跨天归零属正常 |
+| 后台结果迟迟不来 | 先 `dsh_status` 对账（不要空等）；确认宿主任务通道可用，必要时重派或手动查询 |
 
 ## 边界
 
 - 不碰 DSH 本体，不重复造界面（外接模式的 DSH Web UI 就是观察窗）；不做任务调度队列（一次一个，DSH 自己排）
-- 插件层不做搜索、自建卡片 UI（轻量化）；历史记录只落终态元数据（tasks.jsonl，重启后 dsh_status 可查）；Agent行为层用宿主原生 show_card 呈现任务结果与审批卡片（见「卡片模板库」）
+- 应用层不做搜索、自建卡片 UI（轻量化）；历史记录只落终态元数据（tasks.jsonl，重启后 dsh_status 可查）；Agent 行为层用宿主原生 show_card 呈现任务结果与审批卡片（见「卡片模板库」）
+- v2 首版仅外接模式（无内置 bundled 模式）；任务记录使用新数据目录（不自动继承 v1 插件的历史记录）

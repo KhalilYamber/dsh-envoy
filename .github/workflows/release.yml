@@ -1,10 +1,14 @@
 # =============================================================================
-# dsh-envoy 发版流水线：tag 即发版
+# dsh-envoy 发版流水线（目前只保留手动触发）
 # -----------------------------------------------------------------------------
-# 触发方式：
-#   1. 推送 v* 标签（例如 git tag v0.2.6 && git push origin v0.2.6）
-#   2. 仓库 Actions 页 -> release -> Run workflow（workflow_dispatch），
-#      填 version 输入项（不带 v，如 0.2.6）
+# 触发方式：仓库 Actions 页 -> release -> Run workflow（workflow_dispatch），
+#   填 version 输入项（不带 v，如 0.2.6）。
+#
+# 为什么停掉 push v* 标签触发：本流水线是从 v1 插件（dsh-bridge）原样沿用的，
+#   资产名写死成 dsh-bridge-*.zip，打包脚本 pack.ps1 与校验脚本 verify-zip.mjs
+#   也都按 v1 布局写。在 v2 App（dsh-envoy）仓库上它必然打包失败，而 build /
+#   verify 失败时会顺手 gh release delete 把 release 删掉。等流水线按 v2 的
+#   资产名与目录布局重写之后，再恢复标签触发。
 #
 # 三个 job 串成一条链：create-release -> build -> verify
 #   create-release：版本一致性校验 + 创建 pre-release（已存在则跳过）
@@ -15,9 +19,6 @@
 name: release
 
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       version:

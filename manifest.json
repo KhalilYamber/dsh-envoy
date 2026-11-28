@@ -1,151 +1,278 @@
 {
-  "manifestVersion": 1,
-  "id": "dsh-bridge",
+  "manifestVersion": 2,
+  "id": "dsh-envoy",
   "name": "DSH Envoy",
-  "version": "2.3.0",
-  "description": "DSH Envoy：Hana 与 DeepSeek Harness（DSH）的交接层。薄桥架构：外接直连您自跑的 DSH（配置凭据会话原样保留，审批完整；同时支持 Web 版 3080 与桌面版 19387，自动探测、零配置），或内置官方 SDK runtime（官方 npm 安装，无审批通道、越界即拒、可带授权重派）。五个工具：dsh_run 派活（可带 agentPreset）、dsh_status 查进度、dsh_approve 应答审批、dsh_cancel 止损、dsh_diagnose 体检。工作标签【MMdd-NN】分组，外接模式会话可续跑（同工程自动延续）。任务记录落盘（tasks.jsonl），重启后可查历史。",
-  "author": "Khalil",
-  "minAppVersion": "0.82.0",
-  "trust": "full-access",
-  "activationEvents": [
-    "onStartup"
-  ],
+  "version": "3.2.0",
+  "description": "Hana 与 DeepSeek Harness（DSH）的交接层：外接直连您自跑的 DSH（端口自动发现：桌面端 0.2.x 起为动态端口，Web 版 3080 仍作候选；凭据自动获取），五个工具（dsh_run 派活 / dsh_status 查进度 / dsh_approve 应答审批 / dsh_cancel 止损 / dsh_diagnose 体检）。工作标签【MMdd-NN】分组，同工程自动延续会话，任务记录落盘可查。",
   "entry": "index.js",
-  "contributes": {
+  "icon": "assets/icon.png",
+  "capabilities": [
+    "app/tools.expose-to-model",
+    "app/tasks.manage",
+    "app/session.start-turn",
+    "app/runtime.execute",
+    "app/runtime.local-machine",
+    "app/runtime.native",
+    "app/runtime.network",
+    "app/resources.read"
+  ],
+  "activation": {
+    "mode": "on-demand",
     "tools": [
-      "./tools/dsh-run.js",
-      "./tools/dsh-status.js",
-      "./tools/dsh-approve.js",
-      "./tools/dsh-cancel.js",
-      "./tools/dsh-diagnose.js"
-    ],
-    "configuration": {
-      "title": "DSH Bridge 设置",
-      "properties": {
-        "mode": {
-          "type": "string",
-          "enum": ["auto", "bundled", "external"],
-          "default": "auto",
-          "title": "连接模式",
-          "description": "auto=探测到外部 DSH 服务就走外接，否则内置；bundled=内置官方 SDK runtime（官方 npm 安装，无审批通道，越界操作自动拒绝，可带授权重派）；external=始终直连用户自跑的 DSH（审批完整）。改后对新任务生效。"
+      {
+        "name": "dsh_run",
+        "description": "把任务交给 DeepSeek Harness（dsh）执行：dsh 是完整编码 agent（官方 API、沙箱 bash 与文件系统工具、上下文压缩、subagent 级联），任务文本作为用户消息发给 dsh agent，cwd 是其沙箱工作目录，外接模式下同时是会话延续的钥匙（建议传本任务所属的工程目录）。默认异步：立即返回「已派单」，任务完成后宿主经后台消息自动唤醒、结果送达；传 wait=true 同步等待最终结果（长任务会阻塞当前回合）。外接模式：agent 请求越界权限时任务挂起，插件经宿主任务通道发审批通知（带 opId/approvalId/理由/参数原文），用 dsh_approve 应答；无人应答超时自动拒绝（approvalTimeoutMs，0=禁用）。注意：外接同步模式（wait=true）无审批通知（已知边界），挂起审批只能靠超时自动拒绝或在 dsh Web UI 处理。resume：外接模式传 sessionId 复用已有会话继续（agent 保留上文）。agentPreset：仅外接模式生效（session.create 透传预设 id，预设传递不复制）。进度与任务记录用 dsh_status 查看；止损用 dsh_cancel。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "task": {
+              "type": "string",
+              "description": "要 dsh 执行的任务书文本（作为用户消息发给 dsh agent，应包含完整上下文与明确交付物）"
+            },
+            "cwd": {
+              "type": "string",
+              "description": "dsh agent 的工作目录（绝对路径）。外接模式的会话延续钥匙：传本任务所属的工程目录，同目录任务按工程标记复用同一会话；不传时回落插件设置「派单默认目录」。resume（传 sessionId）时被忽略"
+            },
+            "project": {
+              "type": "string",
+              "description": "工程标记（可选）：同一目录下区分多个工程的会话，例如 hdb-repo、side-chat。传了它，路由按「目录 + 标记」记账，同标记的派单接续同一会话；留空则按目录记账（旧行为）。"
+            },
+            "timeout": {
+              "type": "number",
+              "description": "超时秒数，缺省用插件配置 defaultTimeoutMs（默认 600 秒）。长任务建议显式调大"
+            },
+            "wait": {
+              "type": "boolean",
+              "description": "false（默认）= 异步：立即返回已派单，完成后宿主唤醒、结果后台送达；true = 同步：等任务跑完直接返回最终结果（长任务会阻塞当前回合；外接模式同步时无审批通知）"
+            },
+            "sessionId": {
+              "type": "string",
+              "description": "复用已有 dsh 会话（resume）：传上次任务的 sessionId 则在该会话继续，agent 保留上文。目标会话应已空闲。显式传 sessionId 时优先于 sessionPolicy（不查路由表、不写路由表）"
+            },
+            "sessionPolicy": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "new"
+              ],
+              "description": "会话策略：auto（默认）= 按工作目录（cwd）查会话路由表，该工程有活跃会话则自动复用（agent 保留上文，省 token）；未命中则新建并登记进路由表。new = 强制新建会话；新建前自动从旧会话（同 cwd 的活跃会话，若有）提取交接摘要，拼在任务书开头。何时用 new：DSH 侧上下文太满、旧会话状态混乱、或想干净重来。决定权在用户口头指示，本机制不做自动检测"
+            },
+            "agentPreset": {
+              "type": "string",
+              "description": "Agent 预设 id：新建会话时经 session.create 透传给 DSH（预设传递不复制，插件不存任何预设定义）。不传时插件不动 DSH 的默认预设（尊重用户已有 DSH）。resume（传 sessionId）时该值被忽略。"
+            },
+            "permission": {
+              "type": "string",
+              "enum": [
+                "workspace-write",
+                "danger-full-access",
+                "read-only"
+              ],
+              "description": "保留参数（v2 首版暂无内置模式，外接模式传此参数会报错）。外接模式下 DSH 的权限由审批流程管理：审批挂起时用 dsh_approve 放行即可"
+            }
+          },
+          "required": [
+            "task"
+          ]
         },
-        "nodePath": {
-          "type": "string",
-          "default": "",
-          "title": "Node.js 可执行文件路径（内置模式）",
-          "description": "内置模式用：启动官方 SDK runtime 的 node.exe 绝对路径（需 Node 24+）。可以留空：留空时自动探测（先读配置文件，再找 PATH 中的 node）。找不到时会报错并提示。常见位置：D:\\NodeJS\\node.exe、C:\\Program Files\\nodejs\\node.exe。查看命令：where node（cmd）或 Get-Command node（PowerShell）。外接模式不需要。"
+        "sessionPermission": {
+          "kind": "external_side_effect"
+        }
+      },
+      {
+        "name": "dsh_status",
+        "description": "查 dsh 连接状态与任务记录（只读，无副作用）：连接模式与健康（外接服务探测 + 端口自动发现）、运行中任务、近期任务记录（最近 50 条，含每条任务的审批历史）、挂起审批列表（approvalId/toolName/args 摘要/理由，用 dsh_approve 应答）、DSH 侧对账（外接健康时自动列出「DSH 侧活动会话但不在本地任务记录」的情况，宿主重启后对账用）。外接模式传 sessionId 可查询该 dsh 会话是否在当前任务记录。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string",
+              "description": "可选：查询指定 dsh 会话是否在当前任务记录（存在/不存在，尽力返回 cwd 等摘要）"
+            }
+          },
+          "required": []
         },
-        "apiKey": {
-          "type": "string",
-          "default": "",
-          "title": "模型服务 API Key（内置模式）",
-          "description": "内置模式必填，在设置界面填写，Agent 不代填。按下面的「模型端点」填对应服务的 key（端点留空时就是 DeepSeek 的 key）。外接模式不需要（密钥由用户自己的 DSH 管理）。改后重启 Hana 生效。"
+        "sessionPermission": {
+          "readOnly": true
+        }
+      },
+      {
+        "name": "dsh_approve",
+        "description": "应答 dsh 任务挂起的权限审批：dsh agent 请求越界权限时任务挂起，插件经宿主任务通道发审批通知（带 approvalId/toolName/理由/参数原文）。allowed-once（默认）= 放行本次请求，agent 继续执行；rejected = 拒绝本次请求。无人应答超时自动拒绝（approvalTimeoutMs，0=禁用）；审批也可在 dsh Web UI 人工处理。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "approvalId": {
+              "type": "string",
+              "description": "审批 id（审批通知里带）"
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "allowed-once",
+                "rejected"
+              ],
+              "description": "allowed-once（默认）= 放行本次请求；rejected = 拒绝本次请求"
+            },
+            "toolName": {
+              "type": "string",
+              "description": "展示用：DSH 请求越界的工具名（审批通知里带，弹窗展示用）"
+            },
+            "reason": {
+              "type": "string",
+              "description": "展示用：DSH 请求越界的理由（审批通知里带，弹窗展示用）"
+            },
+            "args": {
+              "type": "string",
+              "description": "展示用：DSH 要执行的命令/参数原文（审批通知里带，弹窗展示用，授权决策依据）"
+            },
+            "taskPreview": {
+              "type": "string",
+              "description": "展示用：所属任务预览（审批通知里带，弹窗展示用）"
+            }
+          },
+          "required": [
+            "approvalId"
+          ]
         },
-        "baseUrl": {
-          "type": "string",
-          "default": "",
-          "title": "模型端点（内置模式，可选）",
-          "description": "内置模式的模型服务地址。留空走默认 https://api.deepseek.com。填任意 OpenAI 兼容网关地址即可换用别家的模型（例如 https://api.example.com/v1）。外接模式不需要。改后重启 Hana 生效。"
+        "sessionPermission": {
+          "kind": "external_side_effect"
+        }
+      },
+      {
+        "name": "dsh_cancel",
+        "description": "取消运行中的 dsh 任务（止损）：不传 id 时取消唯一运行中的任务；有多个任务在跑时须传 id 指定。传 sessionId（内部中断会话，任务以 aborted 终态收尾）。幂等：无运行任务时返回「无需取消」。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string",
+              "description": "要取消任务对应的 dsh 会话 id（dsh_run 返回 / dsh_status 任务记录里带）。缺省取消唯一运行中的任务；有多个任务在跑时必须传"
+            }
+          },
+          "required": []
         },
-        "defaultCwd": {
-          "type": "string",
-          "default": "",
-          "title": "派单默认目录（可选）",
-          "description": "外接模式：派单未显式指定 cwd 时，会话就建在这个目录下。内置模式：以本值作沙箱目录兜底。留空 = 外接落下方「外接偏好工作区」（未填则落 DSH 默认工作区），内置落插件数据目录。"
+        "sessionPermission": {
+          "kind": "external_side_effect"
+        }
+      },
+      {
+        "name": "dsh_diagnose",
+        "description": "dsh 连接自愈体检（只读，无副作用）：定位「连不上 DSH」到底坏在哪一环——① 配置路径（DSH 启动日志目录 / token 文件 / DSH 家目录 / .credentials.yaml 的存在性）；①.5 端口自动发现（DSH 桌面端 0.2.x 起改用动态端口，这里报当下发现的端口）；② 连接（外接服务可达性与凭据健康，发现的动态端口 + 固定候选逐一探测）；③ 运行记录（任务记录条数、会话路由、运行中任务、挂起审批、最近一条错误）。每项附人话修复指引（坏在哪/为什么坏/怎么修）。",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
         },
-        "externalWorkspace": {
-          "type": "string",
-          "default": "",
-          "title": "外接偏好工作区（可选）",
-          "description": "外接模式下，派单未指定目录时优先归入标题含此名称的 DSH 工作区。留空 = 不特殊寻找，落 DSH 的默认工作区。内置模式不需要。"
-        },
-        "defaultTimeoutMs": {
-          "type": "number",
-          "default": 600000,
-          "title": "默认超时（毫秒）",
-          "description": "单次任务默认超时，工具调用未显式传 timeout 时使用。"
-        },
-        "approvalTimeoutMs": {
-          "type": "number",
-          "default": 180000,
-          "title": "审批超时自动拒绝（毫秒，外接模式）",
-          "description": "外接模式：DSH agent 请求越界权限时任务挂起，插件通知 Agent 应答（附命令原文）；挂起超过该时长无人应答自动 rejected。默认 3 分钟（给用户决策留足时间）。0=禁用超时拒绝。内置 headless 模式无审批通道，本项不生效。"
-        },
-        "webPort": {
-          "type": "number",
-          "default": 3080,
-          "title": "外部 DSH 服务端口",
-          "description": "auto 模式探测与 external 模式连接 DSH 的主端口（127.0.0.1 上）。默认 3080（Web 版 dsh web）。桌面版 DSH 由下方「桌面端 DSH 端口」承担，无需改这里。"
-        },
-        "webToken": {
-          "type": "string",
-          "default": "",
-          "title": "外部 DSH 访问 token（外接模式，可选）",
-          "description": "一般不用填：插件会自动从 DSH 启动日志取最近一次启动打印的 token，并换成有效期约 30 天、跨重启有效的 cookie。只有自动读取失败时才需要手工粘贴 dsh web 输出的 ?token=... 里那串。桌面版 DSH 无 token 可填，留空即可（插件自动改用「DSH 家目录」下的签名密钥）。改后对新任务生效。"
-        },
-        "webLogPath": {
-          "type": "string",
-          "default": "D:\\DeepSeek-Harness\\dsh-web.out.log",
-          "title": "DSH 启动日志路径（外接模式取 token 用）",
-          "description": "外接模式取凭据的锚点（Web 版）：优先读同目录下的 dsh-web.token（由启动脚本写入，格式固定），读不到才解析这份日志里的 ?token=...。默认指向本机启动脚本的输出日志；换过启动方式时改这里。桌面版 DSH 不打印 token，改用下方「DSH 家目录」自动取凭据，本项无需设置。"
-        },
-        "desktopPort": {
-          "type": "number",
-          "default": 19387,
-          "title": "桌面端 DSH 端口（外接模式，可选）",
-          "description": "桌面版 DSH 的本地端口（127.0.0.1 上），默认 19387（桌面端官方写死的端口）。外接模式会连同上面「外部 DSH 服务端口」一起探测，谁活着连谁；一般不必修改。"
-        },
-        "dshHome": {
-          "type": "string",
-          "default": "",
-          "title": "DSH 家目录（外接模式取桌面端凭据用，可选）",
-          "description": "桌面版 DSH 不打印 token，插件改为读该目录下 .credentials.yaml 里的签名密钥、本地铸一张浏览器 cookie 完成认证（等价于手动登录一次），全程免手工填 token。留空 = 依次尝试环境变量 DSH_HOME、默认 ~/.dsh，通常无需填写。"
-        },
-        "model": {
-          "type": "string",
-          "default": "deepseek-v4-flash",
-          "title": "dsh 模型",
-          "description": "内置 bundled 模式的会话模型（官方 SDK initialize 的 model 路由）。默认 deepseek-v4-flash；填您的端点支持的模型 id（原样透传，无需注册）。外接模式不需要。改后重启 Hana 生效。"
-        },
-        "externalModel": {
-          "type": "string",
-          "default": "",
-          "title": "派单模型（外接模式，可选）",
-          "description": "外接模式派单时应用的模型 id，例如 deepseek-v4-pro、deepseek-flash。留空 = 不干预，跟随您 DSH 的默认模型。只影响 envoy 派出去的任务，不动您在 DSH 界面手动开的会话。改后对新任务生效。"
-        },
-        "externalReasoningEffort": {
-          "type": "string",
-          "enum": ["default", "off", "low", "high", "max"],
-          "default": "default",
-          "title": "派单思考强度（外接模式，可选）",
-          "description": "外接模式派单时应用的推理强度。default = 不干预，跟随您 DSH 的默认。仅对支持该档位的模型有效；该模型不支持的档位会被 DSH 拒绝并报错。"
-        },
-        "agentPreset": {
-          "type": "string",
-          "default": "",
-          "title": "Agent 预设",
-          "description": "仅外接模式生效：dsh_run 显式传 agentPreset 时经 session.create 透传（插件不存任何预设定义）；留空不传，尊重您 DSH 的默认预设。内置 bundled 模式无预设通道（官方 SDK 协议无此参数）。"
-        },
-        "reasoningEffort": {
-          "type": "string",
-          "enum": ["off", "high", "max"],
-          "default": "high",
-          "title": "推理强度",
-          "description": "保留字段（官方 SDK runtime 配置的推理强度由 bundled/cordis.yml 官方模板决定）。"
-        },
-        "toolsMode": {
-          "type": "string",
-          "enum": ["native", "code", "both"],
-          "default": "native",
-          "title": "工具呈现模式（内置 bundled 模式）",
-          "description": "保留字段（官方 SDK runtime 的工具集由 bundled/cordis.yml 官方模板决定）。"
-        },
-        "permissionMode": {
-          "type": "string",
-          "enum": ["workspace-write", "danger-full-access", "read-only"],
-          "default": "workspace-write",
-          "title": "沙箱权限模式（内置 bundled 模式）",
-          "description": "官方 SDK runtime 的 DSH_PERMISSION_MODE：workspace-write=只允许写工作区（越界操作 fail closed）；danger-full-access=全程不审批（带授权重派用，慎用）；read-only=只读。单次派单可用 dsh_run 的 permission 参数覆盖。"
+        "sessionPermission": {
+          "readOnly": true
+        }
+      }
+    ]
+  },
+  "minAppVersion": "1.0.0-beta",
+  "contributes": {
+    "settings": {
+      "title": "DSH Envoy 设置",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "external"
+            ],
+            "default": "auto",
+            "title": "连接模式",
+            "description": "auto=探测到外部 DSH 服务就连（推荐）；external=始终直连。连接前会先做「端口自动发现」（桌面端 0.2.x 起端口是动态的），再按候选逐个探测，谁活着连谁。改后对新任务生效。"
+          },
+          "portAutoDiscover": {
+            "type": "boolean",
+            "default": true,
+            "title": "自动发现 DSH 端口",
+            "description": "开启后，每次连接前自动找出本机正在监听的 DSH 端口（读 DSH 家目录的运行记录 + 枚举 DSH 进程的监听端口），不再依赖固定端口。DSH 桌面端自 0.2.x 起改用动态端口，建议保持开启。关闭则只用下面两个固定端口。"
+          },
+          "webPort": {
+            "type": "number",
+            "default": 3080,
+            "title": "外部 DSH 服务端口",
+            "description": "固定候选端口之一（127.0.0.1 上），默认 3080（Web 版 dsh web）。自动发现未命中时才会用到它。"
+          },
+          "desktopPort": {
+            "type": "number",
+            "default": 19387,
+            "title": "桌面端 DSH 端口（固定候选）",
+            "description": "固定候选端口之一（127.0.0.1 上），默认 19387（桌面端早期写死的端口）。DSH 桌面端 0.2.x 起已改为动态端口，此处只作自动发现失败时的兜底；若已知当前端口也可直接填。"
+          },
+          "webToken": {
+            "type": "string",
+            "default": "",
+            "sensitive": true,
+            "title": "外部 DSH 访问 token（可选）",
+            "description": "一般不用填：插件会自动从 DSH 启动日志取最近一次启动打印的 token，并换成有效期约 30 天、跨重启有效的 cookie。只有自动读取失败时才需要手工粘贴 dsh web 输出的 ?token=... 里那串。桌面版 DSH 无 token 可填，留空即可（插件自动改用「DSH 家目录」下的签名密钥）。改后对新任务生效。"
+          },
+          "webLogPath": {
+            "type": "string",
+            "default": "D:\\DeepSeek-Harness\\dsh-web.out.log",
+            "title": "DSH 启动日志路径（取 token 用）",
+            "description": "外接模式取凭据的锚点（Web 版）：优先读同目录下的 dsh-web.token（由启动脚本写入，格式固定），读不到才解析这份日志里的 ?token=...。默认指向本机启动脚本的输出日志；换过启动方式时改这里。桌面版 DSH 不打印 token，改用下方「DSH 家目录」自动取凭据，本项无需设置。"
+          },
+          "dshHome": {
+            "type": "string",
+            "default": "",
+            "title": "DSH 家目录（取桌面端凭据用，可选）",
+            "description": "桌面版 DSH 不打印 token，插件改为读该目录下 .credentials.yaml 里的签名密钥、本地铸一张浏览器 cookie 完成认证（等价于手动登录一次），全程免手工填 token。留空 = 依次尝试环境变量 DSH_HOME、默认 ~/.dsh，通常无需填写。"
+          },
+          "defaultCwd": {
+            "type": "string",
+            "default": "",
+            "title": "派单默认目录（可选）",
+            "description": "派单未显式指定 cwd 时，会话就建在这个目录下。留空 = 落下方「外接偏好工作区」（未填则落 DSH 默认工作区）。"
+          },
+          "externalWorkspace": {
+            "type": "string",
+            "default": "",
+            "title": "外接偏好工作区（可选）",
+            "description": "派单未指定目录时，优先归入标题含此名称的 DSH 工作区。留空 = 不特殊寻找，落 DSH 的默认工作区。"
+          },
+          "defaultTimeoutMs": {
+            "type": "number",
+            "default": 600000,
+            "title": "默认超时（毫秒）",
+            "description": "单次任务默认超时，工具调用未显式传 timeout 时使用。"
+          },
+          "approvalTimeoutMs": {
+            "type": "number",
+            "default": 180000,
+            "title": "审批超时自动拒绝（毫秒）",
+            "description": "DSH agent 请求越界权限时任务挂起，插件通知 Agent 应答（附命令原文）；挂起超过该时长无人应答自动 rejected。默认 3 分钟（给用户决策留足时间）。0=禁用超时拒绝。"
+          },
+          "externalModel": {
+            "type": "string",
+            "default": "",
+            "title": "派单模型（外接模式，可选）",
+            "description": "外接模式派单时应用的模型 id，例如 deepseek-v4-pro、deepseek-flash。留空 = 不干预，跟随您 DSH 的默认模型。只影响 envoy 派出去的任务，不动您在 DSH 界面手动开的会话。改后对新任务生效。"
+          },
+          "externalReasoningEffort": {
+            "type": "string",
+            "enum": [
+              "default",
+              "off",
+              "low",
+              "high",
+              "max"
+            ],
+            "default": "default",
+            "title": "派单思考强度（外接模式，可选）",
+            "description": "外接模式派单时应用的推理强度。default = 不干预，跟随您 DSH 的默认。仅对支持该档位的模型有效；该模型不支持的档位会被 DSH 拒绝并报错。"
+          },
+          "agentPreset": {
+            "type": "string",
+            "default": "",
+            "title": "Agent 预设",
+            "description": "仅外接模式生效：dsh_run 显式传 agentPreset 时经 session.create 透传（插件不存任何预设定义）；留空不传，尊重您 DSH 的默认预设。"
+          }
         }
       }
     }

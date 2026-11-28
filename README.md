@@ -1,184 +1,118 @@
-# DSH Envoy（dsh-bridge）
+# DSH Envoy（v2 App）
 
-> 一个 Hana（HanaAgent）插件：说一句「派给 DSH」，任务就流向本机 DeepSeek Harness 执行：审批同步回 Hana 里决策，结果自动带回，全程不必切换界面。
+Hana 与 DeepSeek Harness（DSH）之间的交接层：Hana 把任务书外包给 DSH 执行，拿回结构化结果；审批同步回 Hana 内决策。
 
-## 这是什么
+> **这是 DSH Envoy 的 v2 App 版**（Hana 1.0 的新扩展机制，`manifestVersion: 2`）。
+> 旧版 v1 插件（dsh-bridge 2.3.0）仍可继续在 Hana 中运行；v2 版是面向 Hana 1.0 的正身。
+> v2 首版聚焦**外接模式**（直连您自跑的 DSH），内置 bundled 模式规划中。
 
-DSH Envoy 是一个 Hana 插件，桥接 Hana 与本机 DeepSeek Harness（DSH）。
+## 版本适配记录（3.1.0 / 3.1.1，2026-11-28）
 
-- **派活**：Hana 把任务书写给 DSH，DSH 在沙箱里长时间干活
-- **审批**：DSH 请求越界权限时，审批同步到 Hana 对话里问您（允许一次 / 拒绝）；DSH 界面的原生审批弹窗保留作兜底
-- **结果卡片**：任务完成自动带回结构化结果，Hana 用原生卡片呈现（状态、耗时、token 用量、交付物、审批记录，明细折叠可展开）
-- **任务记录**：每次工作自动打日期标签（如 0815-01），可查进度、可止损、会话可续跑；终态元数据落盘 tasks.jsonl，重启后可查
-- **自愈诊断**：连不上 DSH 时调 `dsh_diagnose` 体检（Node / 依赖 / 连接 / 上次退出四项，全部运行级验证），每项带人话修复指引
+适配目标环境：DSH 桌面端 **0.2.2-rc.5**、Hana **1.5.118-beta**。实测结论与改动：
 
-## 效果示例
+1. **端口自动发现（关键）**。DSH 桌面端自 2026-10-17 起不再固定监听 19387，改为启动时绑一个动态端口（本机实测 14614）。旧写法只探 3080 / 19387，于是服务在跑也被判成「未启动」。
+   - 新增 `runtime/lib/port-discovery.mjs`：先读 DSH 家目录的运行记录（`remote-web-ui-*.json`），再枚举 DSH 进程的 LISTENING 端口（Windows: tasklist + netstat；macOS/Linux: ps + lsof/ss），结果排在候选最前；固定端口退为兜底。
+   - 结果缓存 15 秒；连接失败时强刷一次重试。设置项 `portAutoDiscover`（默认开）可关闭。
+2. **DSH 家目录搬家**。2026-11-24 家目录从 `C:\Users\<user>\.dsh` 搬到 `D:\DSH\home`，C 盘留的是目录联接。凭据与端口发现都改为「配置 → 环境变量 → ~/.dsh → 已知搬家位置」四级解析，哪个目录里有 `settings.yaml` / `.credentials.yaml` 就认哪个。
+3. **假健康报告的真因修复**。v1 时代 `reachable().then(() => true).catch(() => false)` 把返回 `false` 的布尔值洗成了 `true`（`reachable()` 自己吞异常，永不 reject），于是端口没监听也报「✅ 健康」。现在健康判定直接取 `health()`（可达 + 凭据），状态里区分「可达但凭据不可用」。
+4. **审批通道字段兼容**。0.2.x 的审批 waterfall 把 agent 身份放在 `request.agent`（可能是对象），旧版读顶层 `agentId`。现在只在拿到字符串身份时做归属过滤，拿不到就不过滤（宁可多报一条，不误丢审批）。
+5. **3.1.1：受管 runtime 的 profile 从 `native` 改为 `local-machine`**。native 在 Windows 上要求专用运行时身份，装完首次运行报「runtime 无就绪服务」；Hana 生态里其它能正常工作的本机型 App（hana-downloader / token-tracker-app / hana-remote-access）全部用 `local-machine`。该 profile 以当前 OS 用户权限运行，语义上正是我们要的：读 DSH 家目录、跑 netstat 枚举端口、连本地回环。注意它**拒绝 `readRoots`**，所以启动参数里不再声明读根。
+6. **3.2.0：引擎的启动时机整体重构**。
+   - **问题**：Hana 的工具调用会带一枚调用令牌（`callToken`），宿主在 `runtime.start` 时把它并进启动参数；而 `local-machine` 明确拒绝作用域字段（readRoots / writeRoots / callToken / taskId）。两边规矩冲突，在工具 `execute` 里启动必然被拒，而参数看上去是干净的（诊断文件已证实）。
+   - **改法**：把引擎的拉起从工具调用里挑出去。`apply`（App 加载）阶段立即拉一次，之后每 10 秒看护一次；这两处都没有工具调用上下文。工具调用只做 `waitForRuntime()` 等待，绝不调 `start`。
+   - **配套**：端口改为 40000–60000 随机（避开固定端口占用）；启动用 Promise 单例锁防并发；运行模式按 `local-machine → native` 降级；引擎未就绪时 `dsh_status` / `dsh_diagnose` 不再直接报错，而是给降级报告（含逐模式尝试结果与最近错误）。
 
-```
-您   ：派给 DSH：给项目补一个单元测试并跑通
-Hana ：正在派单【0815-01】…（external 模式）
-       DSH 已开工：写代码 → 自检 → 交活
-       [结果卡片] completed · 耗时 45s · 交付物与用量一览
-```
+实机验证（对 14614 上的活服务）：`session/list`、`session/create` + `session/prompt` + `session/follow`（端到端派单返回 14）、`$events`（拿到 ready 与 clientId）、`workspace/follow`（拿到 baseline）、`session/modelCatalog`、`session/selectModel`、`session/cancel`、`session/page` 均结构兼容，无需改写。认证沿用 `.credentials.yaml` 本地铸 cookie，实测有效。
 
-任务执行中 DSH 申请越界时，Hana 会把审批同步到对话里问您；您回答「允许」或「拒」，无需切换到 DSH 界面。
+## 功能
 
-## 开始之前：先判断您的情况
+五个工具（由本 App 注册，模型可直接调用）：
 
-本插件是「桥」，外接模式直连您自跑的 DSH；内置模式由插件经官方 npm 安装的 SDK runtime 执行（只触发官方安装命令，不自带、不复刻 DSH 本体）。请对照下面三种情况：
+| 工具 | 用途 |
+| --- | --- |
+| `dsh_run` | 把任务交给 DSH 执行：默认异步（完成后宿主经后台消息送回结果，并注册为后台任务）；`wait=true` 同步等待；支持 `cwd` 会话延续（同工程自动复用同一 DSH 会话）、`sessionPolicy`（auto/new）、`sessionId`（resume）、`agentPreset` |
+| `dsh_status` | 查连接状态、运行中任务、近期任务记录（最近 50 条，含审批历史）、挂起审批、会话路由表、DSH 侧对账 |
+| `dsh_approve` | 应答 DSH 挂起的越界审批（`allowed-once` / `rejected`） |
+| `dsh_cancel` | 取消运行中的任务（止损，幂等） |
+| `dsh_diagnose` | 连接自愈体检（配置路径 / 连接健康 / 运行记录，每项带修复指引） |
 
-| 情况 | 特征 | 您的路径 |
-|---|---|---|
-| **A. 已在跑 DSH** | 您的 DSH（Web UI 或桌面版）正在运行，浏览器能打开 `http://127.0.0.1:3080` | 装完插件即可用，**零配置**（外接模式） |
-| **B. 装了 DSH 没在跑** | 本机有 DSH 安装，但服务没启动 | 二选一：启动 DSH 走外接；或不启动，用插件内置模式（需一次官方 npm 安装 + 填 apiKey） |
-| **C. 还没装 DSH** | 本机没有 DSH | 先按 [DSH 官方文档](https://github.com/deepseek-ai/deepseek-harness) 安装（CLI 或桌面版均可，请以官方说明为准），装完回到 A 或 B |
+配套：工作标签【MMdd-NN】、任务记录落盘（`tasks.jsonl`）、会话路由表（`session-routes.json`）、审批超时自动拒绝。
 
-不确定自己属于哪种？装完插件后对 Hana 说「派给 DSH：在工作区建个测试文件」，插件会自动探测并给出人话提示。
-
-内置模式（bundled）的官方安装命令：把插件 bundled/ 目录（cordis.yml + package.json）同步到插件数据目录后，执行 `npm install --prefix <插件数据目录>/bundled`。依赖全部来自官方 npm（@deepseek-ai/*，0.1.0 发布线）。
-
-## 安装（手动解压，已验证）
-
-1. 从 [Releases 页面](https://github.com/KhalilYamber/dsh-envoy/releases) 下载最新版 zip（如 `dsh-bridge-2.0.0.zip`，具体版本号以 Releases 页面为准；或直接用仓库 `dist/` 目录里的同名文件）
-2. 解压到 Hana 的插件目录，目录名必须是 `dsh-bridge`：
-   - Windows：`C:\Users\<您的用户名>\.hanako\plugins\dsh-bridge`
-   - macOS / Linux：`~/.hanako/plugins/dsh-bridge`
-3. 重启 Hana
-
-> 若您的 Hana 版本有插件管理界面，也可尝试从界面导入（各版本能力不同，以手动解压为准）。
-
-## 更新（从旧版升级）
-
-### 从 2.2.0 升到 2.3.0
-
-- **Web 端用户**：无需任何操作，行为与 2.2.0 完全一致（仍默认连 127.0.0.1:3080，仍走启动 token）。
-- **桌面端用户**：无需任何操作——插件会自动发现桌面端 DSH（127.0.0.1:19387），并从 `~/.dsh/.credentials.yaml` 自动取得凭据。首次可在插件设置里确认「桌面端 DSH 端口」为 19387（默认即是）。
-- **新增两格**：`desktopPort`（默认 19387）与 `dshHome`（默认空 = `~/.dsh`），可留空不用。
-- **本次还修了一个老毛病**：外接模式复用同一会话连派多单时，可能把上一轮的答案当成本轮结果返回（表现为耗时接近 0、答案与上一单雷同）。现已改为「先订阅事件流、再提交任务书」，只认本轮实时帧。Web 端与桌面端一并受益。
-
-### 从 2.0.0 升到 2.1.0
-
-- **外接模式**：无需任何操作。
-- **内置模式**：依赖线变了（对齐到官方 `0.1.1-rc.2`）。请**重跑一次官方安装**，不重跑会「假就绪」（`dsh_diagnose` ② 会报，并附同一命令）：
-  ```powershell
-  npm install --prefix "C:\Users\<用户名>\.hanako\plugin-data\dsh-bridge\bundled"
-  ```
-- **新增两格**：`baseUrl`（模型端点，留空走默认 `https://api.deepseek.com`）与 `model`（模型 id，留空走 `deepseek-v4-flash`），可留空不用。
-
-### 从旧版（v0.2.x / v1.0.x）升到 v2.0.0
-
-v2.0.0 是薄桥 2.0 重构版（主版本升级）：内置模式从旧「自拉 headless 进程」换成「官方 SDK runtime」。任务记录、会话路由、标签等数据格式未变，升级后自动延续；内置模式的官方 npm 安装是唯一的新步骤。以下步骤可交给 Agent 执行（路径中的 `<用户名>`、`<数据目录>` 按实际替换）：
-
-1. **备份插件数据目录**（保险，可选）：任务记录与会话路由升级后会自动读取，备份仅作兜底。
-   ```powershell
-   Copy-Item "C:\Users\<用户名>\.hanako\plugin-data\dsh-bridge" "$env:TEMP\dsh-bridge-backup" -Recurse
-   ```
-2. **关闭 Hana**。
-3. **删除旧插件目录**（避免旧文件残留，如已废弃的 `lib/headless.js`）：
-   ```powershell
-   Remove-Item "C:\Users\<用户名>\.hanako\plugins\dsh-bridge" -Recurse -Force
-   ```
-4. **解压新 zip 到插件目录**（目录名必须是 `dsh-bridge`）。
-5. **清理旧内置模式残留**（可选）：旧 `dsh-node_modules` junction 与 `dsh-home/` 隔离目录已不再使用，删掉释放空间；不删也不影响运行。
-   ```powershell
-   Remove-Item "C:\Users\<用户名>\.hanako\plugin-data\dsh-bridge\dsh-node_modules" -Recurse -Force -ErrorAction SilentlyContinue
-   Remove-Item "C:\Users\<用户名>\.hanako\plugin-data\dsh-bridge\dsh-home" -Recurse -Force -ErrorAction SilentlyContinue
-   ```
-6. **启动 Hana**。
-7. **内置模式用户：执行官方安装命令**（bundled 模板会自动从插件目录落位到数据目录；只装这一次）：
-   ```powershell
-   npm install --prefix "C:\Users\<用户名>\.hanako\plugin-data\dsh-bridge\bundled"
-   ```
-   外接模式用户（自跑 DSH 在 127.0.0.1:3080）跳过本步，零额外配置。
-8. **验证**：对 Hana 说「派给 DSH：报告你的身份」，或调 `dsh_diagnose` 体检。旧配置 `mode=embedded` 会自动按 bundled 语义兼容；历史任务记录与工程会话路由自动恢复。
-
-## 平台支持
-
-- **外接模式**：跨平台（Node.js 22+，需要全局 WebSocket）
-- **外接模式的目标**：Web 版 DSH（`dsh web`，默认 127.0.0.1:3080）与**桌面版 DSH**（DeepSeek Harness 桌面应用，默认 127.0.0.1:19387）都支持。插件同时探测两个端口，谁在跑连谁。两端凭据均自动获取——Web 版读启动 token，桌面版读 `~/.dsh/.credentials.yaml` 的签名密钥、本地铸一张浏览器 cookie（等价于手动登录一次）。您只需启动其中一个，无需任何手工配置。
-- **内置模式**：官方 SDK runtime 官方支持 Windows/macOS/Linux（沙箱组合按平台自动切换）；本插件在 Windows 实测（spike 验证 fail-closed 与带授权重派）
-
-## 配置（插件设置界面）
-
-| 配置项 | 何时需要 |
-|---|---|
-| `mode` | 默认 `auto`（探测到 3080 有 DSH 就走外接，否则内置）。想固定走某一种再改 |
-| `webPort` | 外接模式主端口（Web 版 DSH），默认 3080；桌面端由 `desktopPort` 承担，一般不用改 |
-| `desktopPort` | 外接模式桌面端端口，默认 19387；与 `webPort` 一起探测，谁活着连谁 |
-| `dshHome` | 仅外接模式桌面端取凭据用（默认 `~/.dsh`），一般不用填 |
-| `apiKey` | **仅内置模式需要**（外接模式凭证由 DSH 自己管理，不填）。填您模型端点对应的 API Key（端点留空时就是 DeepSeek 的），只经环境变量传给任务进程，不落盘 |
-| `baseUrl` | 仅内置模式。模型服务地址，留空走默认 `https://api.deepseek.com`；填任意 OpenAI 兼容网关即可换用别家模型 |
-| `model` | 仅内置模式。模型 id，留空默认 `deepseek-v4-flash`；填您端点支持的 id（原样透传，无需注册） |
-| `defaultCwd` | 可留空。外接模式：未显式传 cwd 的派单，会话建在此目录下。内置模式：以本值作沙箱目录兜底 |
-| `externalWorkspace` | 仅外接模式。未传 cwd 且未设 `defaultCwd` 时，优先归入标题含此名称的 DSH 工作区；留空则不特殊寻找 |
-| `agentPreset` | 仅外接模式生效：dsh_run 显式传 agentPreset 时透传 session.create（插件不存任何预设定义）；留空不传，尊重您 DSH 的默认预设 |
-| `nodePath` | 可留空。内置模式启动官方 SDK runtime 的 node.exe（留空自动探测） |
-
-> 配置默认值以 `manifest.json` 的 `contributes.configuration.properties[].default` 为单一事实源：改默认值（超时、审批超时、端口、模式等）只改 manifest 一处，无需改代码。
-
-## 使用
-
-对 Hana 说：
+## 架构
 
 ```
-派给 DSH：<任务描述>
+Hana ── 工具调用 ──▶ App 主进程（薄代理：参数校验 / 宿主任务通道 / 轮询泵）
+                        │  sdk.runtime.fetch（loopback HTTP + 共享密钥）
+                        ▼
+                    Runtime（native Node，可外网 / 可读用户文件）
+                        │  HTTP + WebSocket（原生）
+                        ▼
+                    您自跑的 DSH：Web 版 127.0.0.1:3080 / 桌面版 127.0.0.1:19387
 ```
 
-Hana 会：派单前对敏感操作向您预授权问询 → 派单后盯梢 → DSH 申请越界时把审批同步给您决策 → 完成后用卡片向您汇报结果。
+- **连接与凭据零配置**：同时探测 Web 版（3080）与桌面版（19387），谁活着连谁。Web 版读启动日志里的 token 换 cookie（约 30 天、跨重启有效）；桌面版读 DSH 家目录（默认 `~/.dsh`）`.credentials.yaml` 的签名密钥，本地铸一张浏览器 cookie（只读该文件，不写任何东西）。
+- **runtime 隔离**：DSH 连接与任务执行全部在本 App 自己的受管 runtime 进程内进行；主进程（AppHost child，无网络权限）只做薄代理。runtime 与主进程之间是 loopback HTTP，带一次性共享密钥。
+- **宿主任务通道**：异步派单注册为 Hana 后台任务（`next-step` 交付），完成后自动唤醒并把结果送回；DSH 审批挂起时经宿主任务审批通知。
 
-**同工程自动延续会话**：默认情况下，同一个工程目录（cwd）的多次派单会自动复用同一 DSH 会话（agent 保留上下文，不必反复重读项目，省 token）。当 DSH 侧上下文太满或状态混乱时，说一句「开新会话」即可强制新建，并自动携带旧会话的交接摘要继续。
+## 安装与授权
 
-## 审批机制
+1. 把本目录（或打包出的 zip）交给 Hana 的扩展管理（App 页）做安装审核。
+2. 审核时会展示声明能力，请确认：
+   - `app/tools.expose-to-model`（工具暴露给模型——**安装后在 Security / App capabilities 面板为要用它的 Agent 打开**）
+   - `app/tasks.manage` / `app/session.start-turn`（后台任务与结果唤醒）
+   - `app/runtime.execute` / `app/runtime.local-machine` / `app/runtime.network`（受管 runtime：以当前用户权限执行、访问本机文件、外部网络）
+   - `app/resources.read`（读取 DSH 日志目录与 DSH 家目录——对外部读根的显式授权）
+3. 安装后在「App capabilities」面板打开工具暴露开关；本 App 的工具才会进入模型工具列表。
 
-| 模式 | 越界操作的行为 |
-|---|---|
-| 外接（external） | DSH 挂起等审批。Hana 侧内联问询您；180 秒无人应答自动拒绝；DSH 界面原弹窗也可点 |
-| 内置（bundled） | 立即拒绝（fail closed），DSH 在报告里说明被拒原因。您明确授权后，Hana 可带授权重派（danger-full-access） |
+> 与 v1 插件同时启用会造成工具重名（`dsh_run` 等）：迁移时请先停用 v1 插件（dsh-bridge），再启用本 App。
 
-## 仓库结构
+## 配置
 
+设置页（扩展管理 → 本 App → 设置）与 v1 基本一致，已去掉内置模式专用项：
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `mode` | `auto` | auto=探测到外部 DSH 就连；external=始终直连 |
+| `webPort` / `desktopPort` | 3080 / 19387 | Web 版 / 桌面版 DSH 端口（自动探测，谁活着连谁） |
+| `webToken` | 空 | 一般不用填（自动从日志取）；自动读取失败时手工粘贴 |
+| `webLogPath` | `D:\DeepSeek-Harness\dsh-web.out.log` | 取 token 的锚点（同目录优先读 `dsh-web.token`） |
+| `dshHome` | 空（= `~/.dsh`） | 桌面端凭据来源 |
+| `defaultCwd` | 空 | 派单默认目录 |
+| `externalWorkspace` | 空 | 外接偏好工作区（按标题匹配） |
+| `defaultTimeoutMs` | 600000 | 单次任务默认超时 |
+| `approvalTimeoutMs` | 180000 | 审批无人应答自动拒绝（0=禁用） |
+| `externalModel` / `externalReasoningEffort` | 空 / default | 派单模型与思考强度（留空=跟随 DSH 默认） |
+| `agentPreset` | 空 | 新建会话透传的预设 id（留空=尊重 DSH 默认） |
+
+## 与 v1 插件（dsh-bridge 2.3.0）的差异
+
+- **形态**：v2 App（装载在 `<HANA_HOME>/apps/dsh-envoy/`，首次装载需安装审核与能力授权）；v1 是插件（`<HANA_HOME>/plugins/`）。
+- **模式**：v2 首版仅外接模式；v1 的内置 bundled 模式未提供（规划中）。`permission` 参数保留但外接模式会报错（同 v1 外接行为）。
+- **数据目录**：v2 使用 `<HANA_HOME>/app-data/dsh-envoy/`；**不自动继承 v1 的任务记录与会话路由表**（历史 `tasks.jsonl` 可在旧插件数据目录 `plugin-data/dsh-bridge/` 找到；如需延续会话路由，可手工拷贝 `session-routes.json`）。
+- **连接凭据**：v2 的 cookie 缓存位于自己的数据目录（`external-auth.json`），首单重新换取。
+- **唤醒通道**：v1 用宿主 deferred 通道；v2 用宿主任务通道（`next-step` 交付 + 任务审批）。SKILL 中的"盯梢对账"流程保留为兜底。
+
+## 开发与校验
+
+本目录是源码工程（纯 `.js` / `.mjs`，零 npm 依赖，随包附带本地 SDK）：
+
+```sh
+# 静态校验（在 Hana 工具链目录执行）
+node skills2set/hana-app-creator/scripts/validate_app.mjs --dir <本目录> --json
+
+# 隔离启动校验（临时 AppHost 中执行 backend）
+node skills2set/hana-app-creator/scripts/validate_app.mjs --dir <本目录> --smoke --json
+
+# 打包安装包
+node skills2set/hana-app-creator/scripts/pack_app.mjs --dir <本目录> --publisher "Khalil" --out <输出目录>
 ```
-README.md                本文件
-manifest.json            插件清单（版本、配置项；配置默认值的单一事实源）
-index.js                 插件入口
-lib/                     连接工厂（双传输腿）、DSH 客户端、SDK 腿、任务状态机、任务记录落盘、会话路由、配置默认值、标签
-tools/                   五个工具：dsh_run / dsh_status / dsh_approve / dsh_cancel / dsh_diagnose
-bundled/                 内置模式配置项目（官方 cordis.yml 模板 + 依赖清单，官方安装命令的材料）
-skills/dsh-bridge/       配套技能（Hana 的操作手册，自动加载）
-scripts/verify-zip.mjs   zip 真实性校验（PK 魔数 + EOCD + sha256，pack 与 CI 共用）
-scripts/lex-scan.mjs     词法扫描（注释配对/未闭合检查，防「注释吞函数」，发布前必跑）
-scripts/run-tests.ps1    回归测试一键入口（-SkipDsh 可跳过需本机 DSH 的用例）
-.github/workflows/       发版流水线（create-release → build → verify）
-dist/                    可安装的插件包
-pack.ps1                 开发者打包脚本（生成 dist，打包后自动 verify-zip）
-LICENSE                  MIT
-```
 
-## 常见问题
+runtime 可独立冒烟：在任意目录放 `runtime-boot.json`（`{"secret":"x","port":31380,"config":{...}}`），
+`node runtime/server.mjs --boot <path>` 启动后 `/ping`、`/state?lite=1`（带 `x-dsh-envoy-secret` 头）即可自检。
 
-**Q：派单后没反应？**
-先看 Hana 是否提示了连接模式与错误。外接模式请确认 DSH 服务在跑（浏览器能打开 127.0.0.1:3080）；内置模式请确认 apiKey 已填、bundled 官方 npm 安装已完成（dsh_diagnose ② 会给官方安装命令）。
+## 已知限制（v2 首版）
 
-**Q：内置模式与「跑着 DSH」有什么区别？**
-外接模式直连您日常在用的 DSH（会话、界面、配置、凭据都是您自己的，原样保留；插件任务记录 tasks.jsonl 在插件数据目录，重启后可查）；内置模式由插件经官方 SDK runtime 执行（官方 npm 安装于插件数据目录，无界面无审批，越界自动拒绝），适合不想跑 DSH 界面的场景。
-
-**Q：审批我不想管，能全自动吗？**
-外接模式 180 秒无人应答自动拒绝（可配置 `approvalTimeoutMs`，0 为禁用）；内置模式越界直接拒绝，均不会默默放行。
-
-**Q：任务跑一半 Hana 重启了？**
-向 Hana 问一句任务进度，它会自动与 DSH 侧对账，如实说明状态。
-
-## 适配与免责
-
-- 外接模式：已对 DeepSeek Harness **Web 版 0.1.x 与桌面版 0.2.x 实测通过**（2026-10-01 对活服务逐条核对）。DSH 处于开发者预览期，接口仍可能有破坏性变更
-- 内置模式：对齐官方 npm `@deepseek-ai/*` 0.1.0 发布线（bundled 依赖清单见 `bundled/package.json`）
-- 本仓库不含任何 API Key 或凭据
-- 内置模式的 `danger-full-access` 会解除沙箱边界，仅在您明确授权后使用
-
-## 致谢
-
-本项目开发中借鉴了 [Nyasers/dsh-hanako](https://github.com/Nyasers/dsh-hanako)（DSHana，MIT License）的设计思路：宿主 deferred 通道的调用方式、审批应答的信封结构、任务记录与标签的组织模式。代码为独立重写，传输层为官方 SDK（外接 HTTP 信封 / 内置官方 SDK runtime），谨此致谢原作者的优秀工作。
-
-## License
-
-MIT
+- 仅外接模式；无内置 bundled 模式。
+- 同步模式（`wait=true`）无审批通知（同 v1 已知边界）：任务若中途挂起审批，只能等超时自动拒绝或在 DSH Web UI 处理。
+- 宿主重启后，运行时状态（进行中任务的内存态）不保留：任务记录（tasks.jsonl）仍可查，进行中任务标记为「上次中断」。
+- 真实环境下的 runtime 启动、任务通道送达、审批通知链路已按 SDK 契约实现，但需在真机（Hana 1.0.0-beta）完成端到端验收。

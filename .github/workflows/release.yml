@@ -45,7 +45,7 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       appid: ${{ steps.meta.outputs.appid }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: 计算版本号、tag 与 appId
         id: meta
@@ -98,7 +98,7 @@ jobs:
       TAG: ${{ needs.create-release.outputs.tag }}
       APPID: ${{ needs.create-release.outputs.appid }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: 打包（tools/pack.ps1）
         shell: pwsh
@@ -146,7 +146,7 @@ jobs:
       TAG: ${{ needs.create-release.outputs.tag }}
       APPID: ${{ needs.create-release.outputs.appid }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: 下载并校验资产
         run: |

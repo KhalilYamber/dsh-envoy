@@ -1,53 +1,53 @@
 # =============================================================================
-# dsh-envoy 发版流水线（目前只保留手动触发）
+# dsh-envoy（v2 App）发版流水线：tag 即发版
 # -----------------------------------------------------------------------------
-# 触发方式：仓库 Actions 页 -> release -> Run workflow（workflow_dispatch），
-#   填 version 输入项（不带 v，如 0.2.6）。
-#
-# 为什么停掉 push v* 标签触发：本流水线是从 v1 插件（dsh-bridge）原样沿用的，
-#   资产名写死成 dsh-bridge-*.zip，打包脚本 pack.ps1 与校验脚本 verify-zip.mjs
-#   也都按 v1 布局写。在 v2 App（dsh-envoy）仓库上它必然打包失败，而 build /
-#   verify 失败时会顺手 gh release delete 把 release 删掉。等流水线按 v2 的
-#   资产名与目录布局重写之后，再恢复标签触发。
+# 触发方式：
+#   1. 推送 v* 标签（例如 git tag v3.2.0 && git push origin v3.2.0）
+#   2. Actions 页 -> release -> Run workflow（填 version，不带 v）
 #
 # 三个 job 串成一条链：create-release -> build -> verify
-#   create-release：版本一致性校验 + 创建 pre-release（已存在则跳过）
-#   build         ：跑 pack.ps1 打包（内含 verify-zip 自检），上传 zip + sha256（--clobber 幂等）
-#   verify        ：下载资产，校验齐全 + 跑 scripts/verify-zip.mjs（PK + EOCD + sha256），失败删 release
-# verify 与本地打包共用 scripts/verify-zip.mjs 单一实现（防两套校验漂移）。
+#   create-release：版本一致性校验 + 创建 pre-release（同名已存在则跳过）
+#   build         ：跑仓库自带 tools/pack.ps1，产出 app-<appId>-<version>.zip 与 .entry.json，上传
+#   verify        ：下载资产，验 zip 可解压 + 包内 manifest 版本 + entry.json 记录的 sha256，失败删 release
+#
+# 与 v1 的差异（这条流水线为什么整个重写过）：
+#   v1 资产名写死 dsh-bridge-*.zip、打包脚本在仓库根 pack.ps1、校验脚本是 scripts/verify-zip.mjs；
+#   v2 的资产名由 manifest 的 id 与 version 决定（app-dsh-envoy-*.zip）、打包脚本在 tools/pack.ps1、
+#   没有独立的 verify 脚本。旧流水线在 v2 仓库上必然打包失败，而失败时会顺手 gh release delete。
 # =============================================================================
 name: release
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号（不带 v，如 0.2.6）。必须与 manifest.json 的 version 完全一致。'
+        description: '版本号（不带 v，如 3.2.0）。必须与 manifest.json 的 version 完全一致。'
         required: true
 
 # gh 命令行需要 contents: write 来创建 / 上传 / 删除 release。
-# 若个别仓库对删除 release 有更严的策略（报 403），把 verify 的权限临时提到
-# administration: write 即可。
 permissions:
   contents: write
 
-# 让每个 job 里的 gh 命令自动带上 GITHUB_TOKEN。
 env:
   GH_TOKEN: ${{ github.token }}
 
 jobs:
   # ===========================================================================
-  # create-release —— 第一道闸：先拦版本不一致，再建 pre-release
+  # create-release —— 第一道闸：版本不一致直接拦下，再建 pre-release
   # ===========================================================================
   create-release:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
+      appid: ${{ steps.meta.outputs.appid }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
 
-      - name: 计算版本号与 tag 名
+      - name: 计算版本号、tag 与 appId
         id: meta
         run: |
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
@@ -55,23 +55,24 @@ jobs:
           else
             VERSION="${{ inputs.version }}"
           fi
-          if [[ -z "$VERSION" ]]; then
-            echo "::error::版本号为空：workflow_dispatch 必须填写 version 输入项"
+          if [ -z "$VERSION" ]; then
+            echo "::error::版本号为空：workflow_dispatch 必须填写 version"
             exit 1
           fi
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "版本号=${VERSION}，tag=v${VERSION}"
+          APPID="$(jq -r .id manifest.json)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "appid=$APPID" >> "$GITHUB_OUTPUT"
+          echo "版本=${VERSION}，tag=v${VERSION}，appId=${APPID}"
 
       - name: 校验 tag 版本与 manifest.json 版本一致
         run: |
-          TAG_VERSION="${{ steps.meta.outputs.version }}"
-          MANIFEST_VERSION="$(jq -r .version manifest.json)"
-          if [[ "$TAG_VERSION" != "$MANIFEST_VERSION" ]]; then
-            echo "::error::版本不一致：tag 是 ${TAG_VERSION}，manifest.json 是 ${MANIFEST_VERSION}。请先改 manifest.json 的 version 再发版。"
+          MV="$(jq -r .version manifest.json)"
+          if [ "${{ steps.meta.outputs.version }}" != "$MV" ]; then
+            echo "::error::版本不一致：tag 是 ${{ steps.meta.outputs.version }}，manifest.json 是 ${MV}。请先改 manifest 再发版。"
             exit 1
           fi
-          echo "版本一致：tag=${TAG_VERSION}，manifest=${MANIFEST_VERSION}"
+          echo "版本一致：${MV}"
 
       - name: 创建 pre-release（已存在则跳过）
         run: |
@@ -82,13 +83,12 @@ jobs:
             gh release create "$TAG" \
               --prerelease \
               --generate-notes \
-              --title "dsh-bridge ${{ steps.meta.outputs.version }}"
+              --title "DSH Envoy ${{ steps.meta.outputs.version }}"
           fi
 
   # ===========================================================================
-  # build —— 产线：打包 + 上传 zip 与 sha256
-  # pack.ps1 打包后自动跑 scripts/verify-zip.mjs 自检（PK + EOCD + sha256），
-  # 校验不过 pack.ps1 直接失败，坏包不会流到上传环节。
+  # build —— 产线：跑 tools/pack.ps1 打包并上传
+  # pack.ps1 自己算 sha256 并写进 entry.json，verify 会拿它跟实际文件对账。
   # ===========================================================================
   build:
     needs: create-release
@@ -96,40 +96,39 @@ jobs:
     env:
       VERSION: ${{ needs.create-release.outputs.version }}
       TAG: ${{ needs.create-release.outputs.tag }}
+      APPID: ${{ needs.create-release.outputs.appid }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
 
-      - name: 打包（跑仓库自带的 pack.ps1，内含 verify-zip 自检）
+      - name: 打包（tools/pack.ps1）
         shell: pwsh
         run: |
-          & ./pack.ps1
+          & ./tools/pack.ps1 -OutDir dist
           Write-Output '--- dist 内容 ---'
           Get-ChildItem dist | Select-Object Name, Length | Format-Table -AutoSize
 
-      - name: 校验资产名与版本一致
+      - name: 校验产物名与版本一致
         shell: pwsh
         run: |
-          $Zip = "dist/dsh-bridge-$env:VERSION.zip"
-          $Sha = "dist/dsh-bridge-$env:VERSION.zip.sha256"
-          if (-not (Test-Path $Zip)) {
-            Write-Error "缺少 $Zip：pack.ps1 产出的资产名与版本不一致，请检查 manifest.json 的 version"
-            exit 1
+          $Zip   = "dist/app-$env:APPID-$env:VERSION.zip"
+          $Entry = "dist/app-$env:APPID-$env:VERSION.entry.json"
+          foreach ($f in @($Zip, $Entry)) {
+            if (-not (Test-Path $f)) {
+              Write-Error "缺少 $f —— tools/pack.ps1 的产物名与 manifest 的 id/version 不一致"
+              exit 1
+            }
           }
-          if (-not (Test-Path $Sha)) {
-            Write-Error "缺少 $Sha"
-            exit 1
-          }
-          Write-Output "资产名与版本一致：$Zip"
+          Write-Output "产物齐全：$Zip / $Entry"
 
-      - name: 上传 zip 与 sha256 到 release
+      - name: 上传 zip 与 entry.json
         shell: pwsh
         run: |
           gh release upload $env:TAG `
-            "dist/dsh-bridge-$env:VERSION.zip" `
-            "dist/dsh-bridge-$env:VERSION.zip.sha256" `
+            "dist/app-$env:APPID-$env:VERSION.zip" `
+            "dist/app-$env:APPID-$env:VERSION.entry.json" `
             --clobber
 
-      - name: 打包失败时清理 release
+      - name: 打包或上传失败时清理 release
         if: failure()
         shell: pwsh
         run: |
@@ -137,24 +136,24 @@ jobs:
           gh release delete $env:TAG --yes 2>$null
 
   # ===========================================================================
-  # verify —— 质检：下载资产，校验齐全 + 共用 verify-zip.mjs（PK + EOCD + sha256）
-  # 与本地打包共用 scripts/verify-zip.mjs 单一实现，防两套校验逻辑漂移。
+  # verify —— 质检：下载资产，验 zip 可解压、包内版本、entry.json 的 sha256
   # ===========================================================================
   verify:
-    needs: [build, create-release]
+    needs: [create-release, build]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.create-release.outputs.version }}
       TAG: ${{ needs.create-release.outputs.tag }}
+      APPID: ${{ needs.create-release.outputs.appid }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
 
-      - name: 下载并校验资产（含失败清理）
+      - name: 下载并校验资产
         run: |
-          ZIP="download/dsh-bridge-${VERSION}.zip"
-          SHA="${ZIP}.sha256"
+          set -euo pipefail
+          ZIP="download/app-${APPID}-${VERSION}.zip"
+          ENTRY="download/app-${APPID}-${VERSION}.entry.json"
 
-          # 任一校验失败：删 release，再让 job 失败
           fail() {
             echo "::error::$1"
             echo "删除 release ${TAG}（资产缺失或校验失败）"
@@ -163,16 +162,26 @@ jobs:
           }
 
           mkdir -p download
-          # 按精确名字下载；名字对不上（缺失）时 gh 会报错，这里容忍，
-          # 交给下面的 [[ -f ]] 统一判断并给出清晰报错
-          gh release download "$TAG" --dir download --pattern "dsh-bridge-${VERSION}.zip" 2>/dev/null || true
-          gh release download "$TAG" --dir download --pattern "dsh-bridge-${VERSION}.zip.sha256" 2>/dev/null || true
+          gh release download "$TAG" --dir download --pattern "app-${APPID}-${VERSION}.zip" 2>/dev/null || true
+          gh release download "$TAG" --dir download --pattern "app-${APPID}-${VERSION}.entry.json" 2>/dev/null || true
 
           # 1) 资产齐全
-          [[ -f "$ZIP" ]] || fail "缺失资产 ${ZIP}"
-          [[ -f "$SHA" ]] || fail "缺失资产 ${SHA}"
+          [ -f "$ZIP" ]   || fail "缺失资产 ${ZIP}"
+          [ -f "$ENTRY" ] || fail "缺失资产 ${ENTRY}"
 
-          # 2) 共用 verify-zip.mjs：PK 魔数 + EOCD 结束标记 + sha256 比对
-          node scripts/verify-zip.mjs "$ZIP" "$SHA" || fail "zip 校验失败（PK/EOCD/sha256）"
+          # 2) zip 可解压
+          unzip -tqq "$ZIP" >/dev/null || fail "zip 损坏（解压测试失败）"
 
-          echo "校验通过：${ZIP}（PK + EOCD + sha256 全部正确）"
+          # 3) 包内 manifest 的版本与 id 对得上
+          unzip -p "$ZIP" manifest.json > /tmp/manifest.json
+          MV="$(jq -r .version /tmp/manifest.json)"
+          MI="$(jq -r .id /tmp/manifest.json)"
+          [ "$MV" = "$VERSION" ] || fail "包内 manifest 版本 ${MV} != ${VERSION}"
+          [ "$MI" = "$APPID" ]   || fail "包内 manifest id ${MI} != ${APPID}"
+
+          # 4) entry.json 记录的 sha256 与实际上传文件一致
+          DECLARED="$(jq -r '.archive.sha256' "$ENTRY")"
+          ACTUAL="$(sha256sum "$ZIP" | awk '{print $1}')"
+          [ "$DECLARED" = "$ACTUAL" ] || fail "sha256 不一致：entry=${DECLARED}，实际=${ACTUAL}"
+
+          echo "校验通过：版本 ${VERSION}，appId ${APPID}，sha256 ${ACTUAL}"

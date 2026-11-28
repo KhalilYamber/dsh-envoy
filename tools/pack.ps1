@@ -31,13 +31,35 @@ $zipName = "app-$id-$version.zip"
 $zipPath = Join-Path $OutDir $zipName
 if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
 
-# 打包目录内容（不含根目录自身）
-[System.IO.Compression.ZipFile]::CreateFromDirectory(
-  $SourceDir,
-  $zipPath,
-  [System.IO.Compression.CompressionLevel]::Optimal,
-  $false
-)
+# 打包目录内容（不含根目录自身）。必须排除开发用目录：
+# .git/.github 不是 App 的一部分，node_modules 与 dist 是依赖与产物，
+# 混进去会让包体积膨大且内容不对（实测：带 .git 时从 372 条目涨到 807）。
+$excludeTopDirs = @('.git', '.github', 'node_modules', 'dist', '__pycache__', '.vscode', '.idea')
+$excludeRelFiles = @('.gitignore', '.gitattributes', 'Thumbs.db', '.DS_Store')
+$excludeTopPrefix = @('_backup_')
+
+$files = Get-ChildItem -LiteralPath $SourceDir -Recurse -File -Force | Where-Object {
+  $rel = $_.FullName.Substring($SourceDir.Length + 1).Replace('\', '/')
+  $segments = $rel -split '/'
+  $top = $segments[0]
+  if ($excludeTopDirs -contains $top) { return $false }
+  foreach ($p in $excludeTopPrefix) { if ($top.StartsWith($p)) { return $false } }
+  if ($excludeRelFiles -contains $rel) { return $false }
+  return $true
+}
+
+$archive = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+try {
+  foreach ($f in $files) {
+    $rel = $f.FullName.Substring($SourceDir.Length + 1).Replace('\', '/')
+    [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+      $archive, $f.FullName, $rel, [System.IO.Compression.CompressionLevel]::Optimal
+    )
+  }
+} finally {
+  $archive.Dispose()
+}
+Write-Output "打包条目数: $($files.Count)"
 
 $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLower()
 $size = (Get-Item -LiteralPath $zipPath).Length

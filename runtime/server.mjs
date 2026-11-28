@@ -21,7 +21,7 @@ import { RuntimeCore } from './api.mjs';
 
 const READY_MARKER = 'DSH_ENVOY_RUNTIME_READY'; // 必须与 index.js 的 RUNTIME_READY_MARKER 一致
 const BOOT_FILE = 'runtime-boot.json';
-const DEFAULT_PORT = 31380; // 必须与 index.js 的 RUNTIME_PORT 一致
+const DEFAULT_PORT = 31380; // 兜底端口：boot 文件没给 port 时才用。App 实际每次启动在 40000–60000 随机取，并写进 boot 文件。
 const MAX_BODY = 1 << 20; // 1 MiB（与 sdk.runtime.fetch 请求体上限一致）
 
 function logLine(level, msg) {

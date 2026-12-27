@@ -1,6 +1,6 @@
 ---
 name: dsh-bridge
-description: DSH Envoy 应用（Hana 与 DeepSeek Harness 的交接层，v2 App）使用指南。触发场景：用户想把 coding 类任务交给本机 DSH 执行时说「派给 DSH」「让 DSH 做」「用 DSH 帮我改」「交给 DSH 处理」「DSH 上」等，或上下文明显是「把工作派给 DeepSeek Harness」。应用提供 dsh_run / dsh_status / dsh_approve / dsh_cancel / dsh_diagnose 五个工具（外接模式：直连您自跑的 DSH，Web 版与桌面版自动探测）。遇到 DSH 任务失败、审批应答、连接问题优先读本技能再动手。
+description: DSH Envoy 应用（Hana 与 DeepSeek Harness 的交接层，v2 App，适配 DSH 0.4.x）使用指南。触发场景：用户想把 coding 类任务交给本机 DSH 执行时说「派给 DSH」「让 DSH 做」「用 DSH 帮我改」「交给 DSH 处理」「DSH 上」等，或上下文明显是「把工作派给 DeepSeek Harness」。应用提供 dsh_run / dsh_status / dsh_approve / dsh_cancel / dsh_diagnose 五个工具（外接模式：直连您自跑的 DSH，Web 版与桌面版自动探测）。遇到 DSH 任务失败、审批应答、连接问题优先读本技能再动手。
 ---
 
 # DSH Envoy 使用指南（v2 App）
@@ -9,7 +9,7 @@ Hana 与 DeepSeek Harness（DSH）之间的交接层：Hana 把任务书外包�
 
 ## 连接模式速记
 
-- **external（外接）**：直连用户自跑的 DSH（连接前先做端口自动发现：桌面端 0.2.x 起改用动态端口，固定候选 3080 / 19387 仅作兜底，自动探测、谁活着连谁）。越界操作先被沙箱**硬拒**（fail closed，报错附 `escalation available`）；只有 agent 主动带 `sandbox_permissions: danger-full-access` 原样重试，才会**挂起等审批**，可经 dsh_approve 应答或用户在 DSH 界面处理；无人应答 `approvalTimeoutMs`（默认 180s）自动拒绝。**越界本身不弹审批**。
+- **external（外接）**：直连用户自跑的 DSH（连接前先做端口自动发现：桌面端 0.2.x 起改用动态端口，固定候选 3080 / 19387 仅作兜底，自动探测、谁活着连谁；已适配 DSH 0.4.x）。越界操作受会话权限档控制（DSH 0.4.0 新会话默认 `workspace-write`，旧的已有会话可能是 `auto`）：`workspace-write` 下先被沙箱**硬拒**（fail closed，报错附 `escalation available`），只有 agent 主动带 `sandbox_permissions: danger-full-access` 原样重试，才会**挂起等审批**，可经 dsh_approve 应答或用户在 DSH 界面处理；无人应答 `approvalTimeoutMs`（默认 180s）自动拒绝；`auto` 下可能直接放行、不弹审批。**越界本身不弹审批**。
 - **auto（默认）**：探测到外部服务走外接；探测不到时会在派单时给出「DSH 服务未运行」的启动指引（v2 首版仅外接模式，无内置模式）。
 - 凭据自动获取：Web 版读启动日志换 cookie（约 30 天、跨重启有效）；桌面版读 DSH 家目录签名密钥本地铸 cookie。零配置。
 
@@ -19,7 +19,7 @@ Hana 与 DeepSeek Harness（DSH）之间的交接层：Hana 把任务书外包�
 - `dsh_status(sessionId?)`：查进度与任务记录（文本展示 20 条、details 全量 50 条）、挂起审批、会话路由表、DSH 侧对账。
 - `dsh_approve(approvalId, outcome?)`：应答审批（`allowed-once` 默认 / `rejected`）。
 - `dsh_cancel(sessionId?)`：止损。传 sessionId（省略取消唯一运行中任务）；幂等。
-- `dsh_diagnose()`：连不上 DSH 时先体检——① 配置路径（日志目录/token 文件/DSH 家目录/.credentials.yaml 存在性）② 连接（候选端口健康与凭据）③ 运行记录（任务记录/路由/运行中/最近错误），每项带修复指引。
+- `dsh_diagnose()`：连不上 DSH 时先体检——① 配置路径（日志目录/token 文件/DSH 家目录/.credentials.yaml 存在性）①.5 端口自动发现 ② 连接（候选端口健康与凭据）③ 运行记录（任务记录/路由/运行中/最近错误），每项带修复指引。
 
 ## 首次配置
 
@@ -37,6 +37,7 @@ external 零配置。若设置界面需要调整：确认「DSH 启动日志路�
 - 默认 `sessionPolicy=auto`：按 cwd 查路由表，同工程有活跃会话自动复用（省 token）；未命中则新建并登记。`new`：强制新建，自动从旧会话提取交接摘要拼进任务书开头（「这是延续会话…请继续」）。显式传 sessionId 优先（不查表不写表）。
 - 何时用 new：DSH 侧上下文太满、旧会话状态混乱、想干净重来（问用户或用户主动说）。
 - `dsh_cancel` 后对应路由自动摘除；`dsh_status` 展示「会话路由表」供判断。
+- **DSH 0.4.0 注意**：路由指向的会话若已在 DSH 里归档，派单会被 `archived-session-gate` 拒绝（回合以 `blocked` 结束、无文本）；遇到时在 DSH 解除归档，或换新目录 / `sessionPolicy=new` 重开。只传 `cwd` 新建的会话在 0.4.0 不再自动归入对应工作区（`externalWorkspace` 命中时仍传 workspaceId）。
 
 ### 1. 任务分级与确认对齐（必做；机制细节不明说给用户）
 
@@ -174,7 +175,8 @@ external 零配置。若设置界面需要调整：确认「DSH 启动日志路�
 | dsh_run 报「DSH 服务未运行」 | 确认用户 DSH 在跑（Web 版浏览器开 http://127.0.0.1:3080；桌面版启动应用即可，0.2.x 起端口是动态的，本 App 会自动发现）；仍不行就调 `dsh_diagnose` 看 ①.5 端口发现是否命中 |
 | dsh_diagnose ② 报「服务在跑但凭据不可用」 | Web 版：确认「DSH 启动日志路径」指向 dsh web 输出日志，或手工粘 token；桌面版：确认 DSH 家目录下 .credentials.yaml 可读 |
 | 外接任务一直 running | dsh_status 看是否有挂起审批；用户可在 DSH 界面处理，或调 dsh_approve；超时自动拒绝（180s） |
-| 外接越界被拒但任务照常 completed | 沙箱硬拒在前、审批在后；agent 未主动申请提权时不会挂审批，属正常，不是故障 |
+| 外接越界被拒但任务照常 completed | 沙箱硬拒在前、审批在后；agent 未主动申请提权时不会挂审批，属正常，不是故障。另：会话权限档为 `auto` 时越界可能直接放行、不弹审批 |
+| 任务 error、stopReason=blocked 且无文本 | DSH 0.4.0 里多半是路由指向的会话已归档（`archived-session-gate` 拒绝）；在 DSH 解除归档，或换新目录 / `sessionPolicy=new` 重派 |
 | 同工程派单没接上旧会话 | 先看返回文本有没有「本次未参与会话延续」——多半是派单没带 `cwd`＝本任务所属的工程目录；路由表现状用 dsh_status 查 |
 | 任务失败 status=error | 读 conclusion 中的错误信息；stopReason=timeout 说明超时，可调大 timeout 重派 |
 | 改了配置不生效 | 配置对新任务生效；连接类设置（端口/日志路径）改动后如仍未生效，重载应用（扩展管理 → 重载） |

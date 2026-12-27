@@ -2,7 +2,7 @@
 # dsh-envoy（v2 App）发版流水线：tag 即发版
 # -----------------------------------------------------------------------------
 # 触发方式：
-#   1. 推送 v* 标签（例如 git tag v3.2.0 && git push origin v3.2.0）
+#   1. 推送 v* 标签（例如 git tag v3.3.0 && git push origin v3.3.0）
 #   2. Actions 页 -> release -> Run workflow（填 version，不带 v）
 #
 # 三个 job 串成一条链：create-release -> build -> verify
@@ -24,7 +24,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号（不带 v，如 3.2.0）。必须与 manifest.json 的 version 完全一致。'
+        description: '版本号（不带 v，如 3.3.0）。必须与 manifest.json 的 version 完全一致。'
         required: true
 
 # gh 命令行需要 contents: write 来创建 / 上传 / 删除 release。

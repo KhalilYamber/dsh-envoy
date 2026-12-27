@@ -65,22 +65,24 @@ Hana ── 工具调用 ──▶ App 主进程（薄代理：参数校验 / �
                     Runtime（native Node，可外网 / 可读用户文件）
                         │  HTTP + WebSocket（原生）
                         ▼
-                    您自跑的 DSH：Web 版 127.0.0.1:3080 / 桌面版 127.0.0.1:19387
+                    您自跑的 DSH：动态端口（自动发现；固定候选 3080 / 19387）
 ```
 
-- **连接与凭据零配置**：同时探测 Web 版（3080）与桌面版（19387），谁活着连谁。Web 版读启动日志里的 token 换 cookie（约 30 天、跨重启有效）；桌面版读 DSH 家目录（默认 `~/.dsh`）`.credentials.yaml` 的签名密钥，本地铸一张浏览器 cookie（只读该文件，不写任何东西）。
+- **连接与凭据零配置**：先自动发现运行中的 DSH 端口，再按固定候选（Web 3080 / 桌面 19387）兜底探测，谁活着连谁。Web 版读启动日志里的 token 换 cookie（约 30 天、跨重启有效）；桌面版读 DSH 家目录（默认 `~/.dsh`，搬家后自动解析已知位置）`.credentials.yaml` 的签名密钥，本地铸一张浏览器 cookie（只读该文件，不写任何东西）。
 - **runtime 隔离**：DSH 连接与任务执行全部在本 App 自己的受管 runtime 进程内进行；主进程（AppHost child，无网络权限）只做薄代理。runtime 与主进程之间是 loopback HTTP，带一次性共享密钥。
 - **宿主任务通道**：异步派单注册为 Hana 后台任务（`next-step` 交付），完成后自动唤醒并把结果送回；DSH 审批挂起时经宿主任务审批通知。
 
 ## 安装与授权
 
-1. 把本目录（或打包出的 zip）交给 Hana 的扩展管理（App 页）做安装审核。
-2. 审核时会展示声明能力，请确认：
-   - `app/tools.expose-to-model`（工具暴露给模型——**安装后在 Security / App capabilities 面板为要用它的 Agent 打开**）
+1. 在 Hana 左下角打开 **设置 → 扩展 → 本地安装**，把本目录打包出的 zip 拖入（或点击选择）。
+2. 出现「确认安装」卡片时核对名称、版本与声明能力，点「安装」：
+   - `app/tools.expose-to-model`（工具暴露给模型）
    - `app/tasks.manage` / `app/session.start-turn`（后台任务与结果唤醒）
    - `app/runtime.execute` / `app/runtime.local-machine` / `app/runtime.network`（受管 runtime：以当前用户权限执行、访问本机文件、外部网络）
-   - `app/resources.read`（读取 DSH 日志目录与 DSH 家目录——对外部读根的显式授权）
-3. 安装后在「App capabilities」面板打开工具暴露开关；本 App 的工具才会进入模型工具列表。
+   - `app/resources.read`（读取 DSH 日志目录与 DSH 家目录）
+   能力授权随这次安装确认写入 Hana 的权限账本（真机实测安装后工具即可被丽娜调用）。
+3. **覆盖升级**：保持同一 `id`（`dsh-envoy`）与入口，在「本地安装」里直接选新包；卡片会提示「替换已安装版本」，安装即可，无需先卸载，`<HANA_HOME>/app-data/dsh-envoy` 里的配置与旧数据保留。
+4. 若模型看不到工具，检查 Hana 中该 App 的权限授权里 `app/tools.expose-to-model` 是否被撤销或拒绝。
 
 > 与 v1 插件同时启用会造成工具重名（`dsh_run` 等）：迁移时请先停用 v1 插件（dsh-bridge），再启用本 App。
 
@@ -94,7 +96,7 @@ Hana ── 工具调用 ──▶ App 主进程（薄代理：参数校验 / �
 | `webPort` / `desktopPort` | 3080 / 19387 | Web 版 / 桌面版 DSH 端口（自动探测，谁活着连谁） |
 | `webToken` | 空 | 一般不用填（自动从日志取）；自动读取失败时手工粘贴 |
 | `webLogPath` | `D:\DeepSeek-Harness\dsh-web.out.log` | 取 token 的锚点（同目录优先读 `dsh-web.token`） |
-| `dshHome` | 空（= `~/.dsh`） | 桌面端凭据来源 |
+| `dshHome` | 空（自动解析：`~/.dsh` → 已知搬家位置） | 桌面端凭据来源 |
 | `defaultCwd` | 空 | 派单默认目录 |
 | `externalWorkspace` | 空 | 外接偏好工作区（按标题匹配） |
 | `defaultTimeoutMs` | 600000 | 单次任务默认超时 |

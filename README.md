@@ -6,6 +6,24 @@ Hana 与 DeepSeek Harness（DSH）之间的交接层：Hana 把任务书外包�
 > 旧版 v1 插件（dsh-bridge 2.3.0）仍可继续在 Hana 中运行；v2 版是面向 Hana 1.0 的正身。
 > v2 首版聚焦**外接模式**（直连您自跑的 DSH），内置 bundled 模式规划中。
 
+## 版本适配记录（3.2.0 到 3.3.0，2026-12-28）
+
+适配目标环境：DSH **0.4.0-rc.1**（隔离 Web profile 回归 + 本机 47707 桌面端经 Hana 覆盖安装后真机验收）、Hana **1.6.74-beta**（宿主已加载 3.2.0；本版未改 Hana 侧契约）。实测结论与改动：
+
+1. **模型目录端点迁移（关键）**。DSH 0.2.3-alpha.3 起把 `session/modelCatalog` 迁到 `models/catalog`，0.4.0 上旧端点回 404。`DshClient.modelCatalog()` 改调 `models/catalog`（返回的 `default` / `groups` / `failures` 结构不变）；连旧版 DSH 收到 404 时回退 `session/modelCatalog`。
+2. **会话历史分页端点迁移**。0.3.0-rc.3 起移除 `session/page`，改用 `session/events`。`DshClient.page()` 改调 `session/events`，旧版 DSH 回退 `session/page`；请求与返回（`records` / `hasMore`，另多 `cursor`）兼容。
+3. **resume 语义变化（关键）**。0.4.0 的 `session/create` 只在 `sessionId` 指向空白会话时复用；对已有非空会话会新建一个**不同 id** 的会话（隔离实测：旧版 3.2.0 连续两单 auto 复用后会话 id 已变）。`TaskRunner._ensureSession()` 在传 `sessionId`（显式 resume 或路由复用）时不再先调 `session/create`，直接把原 `sessionId` 交给后续 `session/selectModel` / `session/follow` / `session/prompt`（0.4.0 这些方法按 id 解析并恢复已有会话）。隔离实测新版连续任务与显式 resume 均保持原会话 id 且保留上下文。
+4. **turn/end 失败字段**。0.4.0 的失败原因从 `reason.failure` 改为 `reason.error`（`LlmFailure`）。`judgeTurnEnd()` 两者都识别，任务失败时 `error` 文本不会丢失。
+5. **已核对保持兼容的部分**：本地铸 cookie 认证（读 `.credentials.yaml` 的 `records > client-connection/browser-session`，v1 cookie 仍被 0.4.0 接受）、`$events` waterfall（帧 `agentId` 仍为会话 id，`request.toolName/callId/reason` 保留；`$events/result` 仍走同一 cookie 对应的 peer）、`session/list`、`session/follow`（snapshot 与实时帧）、`workspace/follow`（baseline）、`session/selectModel`（须带 provider；仍从模型目录 `default.provider` 取）、`session/cancel`、`session/prompt`、`workspace/create`、动态端口发现（本机实测发现 47707 / 9230）。
+6. **上游行为差异（未在插件里加逻辑）**：0.4.0 起 `session/create` 只凭 `cwd` 新建的会话不再自动归入以该目录为环境的工作区（仍出现在会话列表并能正常派单/延续）；配置 `externalWorkspace` 命中时仍传 `workspaceId` 归入指定工作区。
+7. **已归档会话会被 0.4.0 拒绝（未改插件行为）**：DSH 0.4.0 的 `archived-session-gate` 让已归档会话无法进入模型步骤（回合以 `blocked` 结束、无文本）。旧路由若指向已归档会话，auto 复用会得到 `blocked`；遇到时请在 DSH 中解除归档，或换一个路由/新会话。
+
+隔离回归（DSH 0.4.0-rc.1 web profile + 隔离 `DSH_HOME`，旧版 3.2.0 写数据 → 3.3.0 覆盖安装 app 目录、保留 `app-data`）：27 项断言全部通过，覆盖两端健康且仅连隔离端口、派单与上下文延续、显式 resume 保持 id、`sessionPolicy=new` 交接摘要、模型目录与 `session/selectModel` 生效、`session/events` 分页、`dsh_status` 对账、`dsh_diagnose`、取消（aborted）、审批挂起→拒绝→任务收尾、`tasks.jsonl` 旧行原样保留、`labels.json` 计数续号、`session-routes.json` 路由保留并可继续复用、`external-auth.json` 缓存保留。活服务只读核对：`health`、`session/list`、`models/catalog`、`session/events`、`workspace/follow`、`$events` ready、`session/follow` snapshot 均通过。
+
+真机验收（2026-12-28，Hana 1.6.74-beta + DSH 桌面端 0.4.0-rc.1）：在 Hana 扩展管理中把 3.2.0 直接覆盖安装为 3.3.0（不卸载）；日志确认 `plugin "dsh-envoy" v3.3.0 loaded`、注册 5 个工具、本地引擎就绪；原有 2 条任务记录与 2 条路由保留；经未归档旧路由复用旧会话完成派单及上下文续问；新建 `workspace-write` 会话触发越界审批，`dsh_approve` 以 `allowed-once` 放行后写入成功、任务完成，审批历史落盘。
+
+本次以 DSH 0.4.0 为适配与回归目标：旧版 DSH 的模型目录 / 分页 404 回退保留，但 resume 直连策略未在 0.2.x 上复测。
+
 ## 版本适配记录（3.1.0 到 3.2.0，2026-11-28）
 
 适配目标环境：DSH 桌面端 **0.2.2-rc.5**、Hana **1.5.118-beta**。实测结论与改动：
@@ -130,4 +148,4 @@ runtime 可独立冒烟：在任意目录放一个 `runtime-boot.json`（`{"secr
 - 仅外接模式；无内置 bundled 模式。
 - 同步模式（`wait=true`）无审批通知（同 v1 已知边界）：任务若中途挂起审批，只能等超时自动拒绝或在 DSH Web UI 处理。
 - 宿主重启后，运行时状态（进行中任务的内存态）不保留：任务记录（tasks.jsonl）仍可查，进行中任务标记为「上次中断」。
-- 真实环境验收已完成（Hana 1.5.118-beta + DSH 0.2.2-rc.5）：派单、后台任务回送、状态查询、端口自动发现均实测通过。审批链路的代码路径已实现，但尚未在真实越界操作下触发过，属未验。
+- 真实环境验收（3.3.0）：Hana **1.6.74-beta** + DSH **0.4.0-rc.1**；隔离 Web profile 完成 runtime 回归（派单、上下文延续、显式 resume、模型目录/选择、取消、审批挂起→拒绝往返、旧数据保留均实测通过），本机桌面端经 Hana 覆盖安装完成真机验收（派单、旧会话延续、异步后台消息、审批挂起→`allowed-once` 放行）。`turn/end` 的 `reason.error` 分支按 0.4.0 类型与源码核对，未构造真实失败请求；已归档会话的 `blocked` 行为见上文第 7 点。

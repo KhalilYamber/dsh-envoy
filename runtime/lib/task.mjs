@@ -1,5 +1,6 @@
 // task.js —— DSH 任务状态机（dsh_run 核心）
-// 协议细节以 DSH 官方实现与实测行为为准（Web 0.1.x 与桌面 0.2.x 均已对活服务实测，最近一次 2026-10-01）。
+// 协议细节以 DSH 官方实现与实测行为为准（Web 0.1.x、桌面 0.2.x、0.4.0-rc.1 均已对活服务实测，
+// 最近一次 2026-12-28；0.4.0 的端点与 resume 语义变化见 client.mjs 顶部说明）。
 //
 // 两条通道，各管一件事：
 //   ① 会话事件：Remote 流 session/follow —— 开场一帧 snapshot（含 records），其后 event / assistant-stream
@@ -68,14 +69,15 @@ function usageOfChunk(chunk) {
   return chunk.usage && typeof chunk.usage === "object" ? chunk.usage : null;
 }
 
-/** turn/end 终态判定（协议实测 3.1 原文分支） */
+/** turn/end 终态判定（协议实测 3.1 原文分支；0.4.0 失败原因字段改为 reason.error） */
 function judgeTurnEnd(ev) {
   const reason = ev.reason ?? (ev.data && ev.data.reason) ?? {};
   const kind = reason.kind;
   if (kind === 'completed') return { stopReason: 'end_turn' };
   if (kind === 'max-tokens') return { stopReason: 'max_tokens' };
   if (kind === 'aborted') return { stopReason: 'aborted' };
-  if (reason.failure) return { stopReason: 'error', failure: reason.failure };
+  const failure = reason.failure ?? reason.error ?? null;
+  if (failure) return { stopReason: 'error', failure };
   return { stopReason: kind || 'end_turn' };
 }
 
@@ -199,7 +201,7 @@ export class TaskRunner {
     this.opLog = opLog || null; // 审批历史落点（dsh_run 的 ops Map；为 null 时不记录）
     this.mode = mode || 'embedded'; // 连接层应传 connection.effectiveMode
     // 外接模式派单模型/强度（插件设置 externalModel / externalReasoningEffort）：
-    // 留空 = 不干预，跟随 DSH 部署默认（session/modelCatalog 的 default）
+    // 留空 = 不干预，跟随 DSH 部署默认（models/catalog 的 default）
     this.externalModel = externalModel ?? '';
     this.externalReasoningEffort = externalReasoningEffort ?? '';
     this.externalWorkspace = externalWorkspace ?? '';
@@ -519,21 +521,12 @@ export class TaskRunner {
   /** 会话归属与建立（任务书流程 1/2） */
   async _ensureSession({ sessionId, cwd, agentPreset }) {
     if (sessionId) {
-      // resume：传 sessionId，不传 cwd/workspaceId（任务书流程 2）
-      // 实测（0816）：DSH 对已存在会话做 createSession 时校验 cwd，
-      // 不传 cwd 会用默认工作区（如 D:\DeepSeek-Harness）→ 冲突。
-      // 0.1.5 起错误码改斜杠形式（session/conflict），兼容旧的连字符写法。
-      // 修复：冲突时从错误 details.existingCwd 提取会话真实 cwd，带 cwd 重试一次。
-      try {
-        const res = await this.client.createSession({ sessionId });
-        return this._sessionIdFrom(res, sessionId);
-      } catch (e) {
-        if ((e?.code === 'session/conflict' || e?.code === 'session-conflict') && e?.details?.existingCwd) {
-          const res2 = await this.client.createSession({ sessionId, cwd: e.details.existingCwd });
-          return this._sessionIdFrom(res2, sessionId);
-        }
-        throw e;
-      }
+      // resume：传 sessionId，不传 cwd/workspaceId（任务书流程 2）。
+      // DSH 0.4.0 起 session/create 只复用空白会话；对已有非空会话传 sessionId 会新建一个
+      // 不同 id 的会话（旧版靠 createSession 恢复会话的写法在 0.4.0 会静默换会话）。
+      // 直接以原 sessionId 进入后续 selectModel / follow / prompt：0.4.0 三者都会
+      // resolveAgent 并按该 id 恢复已有会话。
+      return sessionId;
     }
     const payload = {};
     if (agentPreset) payload.agentPreset = agentPreset; // 预设传递不复制：只传 id（薄桥设计原则）
@@ -562,7 +555,8 @@ export class TaskRunner {
 
   /**
    * 外接模式派单前应用模型/强度（插件设置 externalModel / externalReasoningEffort）。
-   * 协议：session/modelCatalog 取部署默认 provider，session/selectModel 落定本会话选择。
+   * 协议：models/catalog 取部署默认 provider（旧版 DSH 回退 session/modelCatalog），
+   * session/selectModel 落定本会话选择。
    * 两值都留空时不调用（不干预 DSH 默认）；只填其一时另一项沿用部署默认。
    * @param {string} sessionId 目标会话
    * @returns {Promise<object|null>} 落定的选择（未应用时为 null）
@@ -581,7 +575,7 @@ export class TaskRunner {
       base = catalog?.default ?? null;
     } catch (e) {
       throw new Error(
-        `外接模式派单模型设置无法生效：读取模型目录失败（session/modelCatalog）：${e?.message || e}`
+        `外接模式派单模型设置无法生效：读取模型目录失败（models/catalog）：${e?.message || e}`
       );
     }
     const provider = base?.provider ?? null;

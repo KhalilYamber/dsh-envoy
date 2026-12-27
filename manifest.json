@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "dsh-envoy",
   "name": "DSH Envoy",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "description": "Hana 与 DeepSeek Harness（DSH）的交接层：外接直连您自跑的 DSH（端口自动发现：桌面端 0.2.x 起为动态端口，Web 版 3080 仍作候选；凭据自动获取），五个工具（dsh_run 派活 / dsh_status 查进度 / dsh_approve 应答审批 / dsh_cancel 止损 / dsh_diagnose 体检）。工作标签【MMdd-NN】分组，同工程自动延续会话，任务记录落盘可查。",
   "entry": "index.js",
   "icon": "assets/icon.png",

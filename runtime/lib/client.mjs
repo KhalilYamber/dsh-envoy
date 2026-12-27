@@ -1,6 +1,14 @@
 // client.js —— DSH Web API 客户端（认证 + unary 调用 + WebSocket 流）
 // 适配 @deepseek-ai/dsh 0.1.5-rc.2 起（Web 0.1.x 与桌面 0.2.x 均已对活服务实测：2026-09-12 / 2026-10-01）
 //
+// 0.4.0-rc.1 校准（2026-12-28，对活服务实测）：
+//   - 模型目录：session/modelCatalog 已移除，改用 models/catalog（0.2.3-alpha.3 起迁移）；
+//     旧版 DSH 返回 404 时回退 session/modelCatalog。
+//   - 会话历史分页：session/page 已移除，改用 session/events（0.3.0-rc.3 起迁移）；
+//     旧版 DSH 返回 404 时回退 session/page。
+//   - 认证门、$events、session/follow、workspace/follow、session/create、session/prompt、
+//     session/cancel、session/selectModel 结构未变，仍按下面的约定工作。
+//
 // 与 0.1.0-rc.6 时代的三处变化（均实测确认）：
 //
 // 1) 认证门
@@ -18,11 +26,11 @@
 //      session/create    → { args: { request: {...} } }
 //      session/prompt    → { args: { request: {...} } }
 //      session/cancel    → { args: { request: {...} } }
-//      session/page      → { args: { request: {...} } }
+//      session/events    → { args: { request: {...} } }   （旧版：session/page，同形）
 //      workspace/create  → { args: { request: { path } } }
 //
 // 3) 流
-//    session.history 与 workspace.list 已删除。前者并入 session/page（分页需 follow 开场帧的
+//    session.history 与 workspace.list 已删除。前者并入分页端点 session/events（分页需 follow 开场帧的
 //    cursor 作 throughSeq），后者只能从 workspace/follow 的首帧 baseline 里取。
 //    流不能走普通 HTTP：POST /api/<stream 端点> 会回 gateway/signature-invalid
 //    （stream Remote methods must be opened through the stream carrier）。
@@ -510,7 +518,12 @@ export class DshClient {
     return Array.isArray(value?.items) ? value.items : [];
   }
 
-  /** @returns {{sessionId: string, agentPreset?: string}} */
+  /**
+   * 新建会话（或复用空白会话）。
+   * 注意：DSH 0.4.0 起传入 sessionId 只复用空白会话；对已有非空会话会新建不同 id 的会话。
+   * resume 已有会话不要走这里，直接带 sessionId 调 selectModel/follow/prompt（宿主按 id 恢复）。
+   * @returns {{sessionId: string, agentPreset?: string}}
+   */
   async createSession({ workspaceId, cwd, sessionId, agentPreset } = {}) {
     const request = {};
     if (workspaceId) request.workspaceId = workspaceId;
@@ -521,11 +534,18 @@ export class DshClient {
   }
 
   /**
-   * 模型目录（协议：session/modelCatalog）：部署默认选择 + 各 provider 可用模型。
+   * 模型目录：部署默认选择 + 各 provider 可用模型。
+   * DSH 0.2.3-alpha.3 起端点为 models/catalog（0.4.0 已移除 session/modelCatalog）；
+   * 旧版 DSH 返回 404 时回退 session/modelCatalog。
    * @returns {Promise<{default?: object, routableProviders?: string[], groups?: object[], failures?: object[]}>}
    */
   async modelCatalog() {
-    return this.call('session/modelCatalog', {});
+    try {
+      return await this.call('models/catalog', {});
+    } catch (e) {
+      if (e?.code !== 'not-found') throw e;
+      return this.call('session/modelCatalog', {});
+    }
   }
 
   /**
@@ -577,12 +597,21 @@ export class DshClient {
     return Array.isArray(snapshot.records) ? snapshot.records : [];
   }
 
-  /** 向后翻页（冷历史）；throughSeq 取 follow 开场帧的 cursor。 */
+  /**
+   * 向后翻页（冷历史）；throughSeq 取 follow 开场帧的 cursor。
+   * DSH 0.3.0-rc.3 起端点为 session/events（0.4.0 已移除 session/page）；
+   * 旧版 DSH 返回 404 时回退 session/page。
+   */
   async page(sessionId, { throughSeq, beforeSeq, maxMessages } = {}) {
     const request = { address: { kind: 'session', sessionId }, throughSeq };
     if (beforeSeq !== undefined) request.beforeSeq = beforeSeq;
     if (maxMessages !== undefined) request.maxMessages = maxMessages;
-    return this.call('session/page', { request });
+    try {
+      return await this.call('session/events', { request });
+    } catch (e) {
+      if (e?.code !== 'not-found') throw e;
+      return this.call('session/page', { request });
+    }
   }
 
   async cancel(sessionId) {
